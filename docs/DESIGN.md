@@ -313,10 +313,50 @@ current values, and the backfill inserts only where no row exists, so whichever 
 the other's row. A backfill cut short carries on at the next start. `PaymentsBackfillMigrationTest`
 runs V30 and V31 over 4,513 orders in every state, with one order moved on between the two, and
 runs the backfill a second time to show it adds nothing. After every try, `SagaChaosProperties` checks each
-order's tender against its row (method, amount, money, hold times, keys) and against the
-provider. The tender's provider id is a payment the provider holds under its reference. Its state
+of an order's tenders against what the order was created with (method, amount, position, route,
+keys) and against its provider (see [Split tender under chaos](#split-tender-under-chaos)). The tender's provider id is a payment the provider holds under its reference. Its state
 matches the money, or, with nothing captured, the provider's status for that payment. A tender
 with no provider id must have nothing held at the provider.
+
+#### Split tender under chaos
+
+`SagaChaosProperties` runs orders paid with one, two or three tenders. Each tender is a card that
+may decline (`pm_card_ok`, `pm_card_declined`, `pm_card_expired`) or a gift card, for a random
+share of the total. Orders belong to `acme` or `globex` and are in EUR or USD, and the real router
+sends each tender by three rules: euro cards and everything of `globex` to the second provider,
+US-dollar gift cards to the second provider as well, the rest to the first. Both providers have
+fault plans of their own (errors, lost requests, lost answers, holds that lapse early), and each
+scenario refunds by one of the three allocation policies.
+
+Just before a refund burst, someone may refund everything left of one tender directly at its
+provider, as an agent working in the provider's own dashboard would. payflow doesn't know, so its
+next shares on that tender are refused and split refunds end `PARTIALLY_FAILED` or `FAILED`.
+
+After every try it checks, on top of the single-tender invariants:
+
+- each tender is the one the order was created with, routed where the rules say, with the keys the
+  steps send, and the order's money is the sum of its tenders';
+- each tender's payments, ledger entries and refunds are at its own provider and the other has
+  none under its reference;
+- no tender was authorized or captured twice, and a failed or cancelled order holds nothing on any
+  tender, so a decline on a later tender voided the earlier ones;
+- each refund's shares add up to it, go to different tenders of the order, are made in the order
+  the scenario's policy gives, and never promise a tender more than it captured;
+- a succeeded share is one refund at its tender's provider under the refund's id, a refused share
+  is none, and a share is refused only on a tender that was refunded outside payflow;
+- a refund is `SUCCEEDED`, `PARTIALLY_FAILED` or `FAILED` exactly as its shares are, it returned
+  what its succeeded shares did, and a refund that partly failed restocked its lines;
+- each provider's ledger balances on its own: every entry belongs to a tender routed there, and
+  what it captured less what it refunded is what those tenders hold, less what was refunded there
+  outside payflow.
+
+The gate runs 200 tries. `.github/workflows/nightly.yml` runs 10,000 every night against main
+(and any number on demand): `ChaosTries` sets the tries from the system property
+`payflow.chaos.tries`, which Gradle passes on as `-PchaosTries=N`. The nightly job fails unless
+jqwik's report shows exactly that many tries, and it keeps the reports and jqwik's database of
+failing samples as an artifact. On a 4-core Linux machine the 200 tries take about 45 seconds and
+10,000 take 26 minutes (33,107 orders, 5,606 refunds, 412 of them partly failed). The first
+10,000-try run found #85, a line refund priced at units another refund held, at try 5,208.
 
 ## States, and the database that enforces them
 

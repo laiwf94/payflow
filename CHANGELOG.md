@@ -72,6 +72,13 @@ notes on GitHub link here.
   extension is `reauthorization_failed`. Migrations V28 and V29 add
   `reauthorization_requested` and `reauthorized_at`. New counter
   `payflow.holds.reauthorization{outcome}`.
+- The chaos property covers split tender and routing (#27): orders of one to three tenders,
+  cards that decline and gift cards, routed by the real router to two providers that fail on
+  their own, refunds split by a random allocation policy, and tenders refunded directly at the
+  provider so shares are refused and refunds partly fail. It checks each tender against its
+  route and its own provider, that a decline voids the tenders before it, that shares follow
+  their policy and never exceed a tender's capture, and that each provider's ledger balances. A
+  new nightly workflow runs it for 10,000 tries; `-PchaosTries=N` sets the tries anywhere.
 - The chaos property covers the time limits on holds (#26). Half its orders capture manually,
   asked at a random moment or never; stock may be held 45 s and an order may go 90 s unpaid; the
   provider keeps a hold 2 minutes, extended 1 minute before it lapses, and may drop it early; and

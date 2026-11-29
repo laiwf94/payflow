@@ -101,6 +101,8 @@ tasks.test {
     systemProperty("payflow.bootJar", tasks.bootJar.get().archiveFile.get().asFile.absolutePath)
     // What build-info, /livez and the startup log must report.
     systemProperty("payflow.version", version.toString())
+    // The nightly workflow runs the chaos property for longer: -PchaosTries=10000.
+    providers.gradleProperty("chaosTries").orNull?.let { systemProperty("payflow.chaos.tries", it) }
     // WebhookGuideTest runs the examples in the receiver's guide, so editing it reruns the tests.
     inputs.file("docs/webhooks.md")
     maxHeapSize = "1g"

@@ -1,0 +1,72 @@
+name: nightly
+
+# The chaos property at 10,000 tries: split tenders across both providers, partial declines, split
+# refunds that partly fail, crashes and lost answers. The gate on every push runs 200 tries; this
+# runs fifty times as many against main once a night, and on demand with any number of tries.
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      tries:
+        description: Tries of SagaChaosProperties
+        required: true
+        default: '10000'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-chaos
+  cancel-in-progress: false
+
+jobs:
+  chaos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      TRIES: ${{ inputs.tries || '10000' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Validate the Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+      - name: Tries
+        run: |
+          [[ $TRIES =~ ^[1-9][0-9]{0,6}$ ]] || { echo "::error::tries must be a whole number"; exit 1; }
+      - name: SagaChaosProperties
+        run: ./gradlew test --tests '*SagaChaosProperties' -PchaosTries="$TRIES" -x jacocoTestReport
+      # How many tries ran and what they covered, from jqwik's report, so a run that silently ran
+      # fewer tries than asked fails here.
+      - name: Summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          path = 'build/test-results/test/TEST-io.github.laiwf94.payflow.saga.steps.SagaChaosProperties.xml'
+          if not os.path.exists(path):
+              sys.exit('no test report')
+          x = open(path).read()
+          tries = [int(t) for t in re.findall(r'tries = (\d+) +\|', x)]
+          seed = re.findall(r'seed = (-?\d+) +\|', x)
+          print(f"tries {tries} seed {seed}")
+          for label in ('final state', 'tenders', 'split failures', 'refunds'):
+              m = re.search(r'\] \(\d+\) ' + label + r' = \n((?:    .*\n)+)', x)
+              if m:
+                  print(label)
+                  print(m.group(1))
+          if tries != [int(os.environ['TRIES'])]:
+              sys.exit(f"expected {os.environ['TRIES']} tries, ran {tries}")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chaos-report
+          path: |
+            build/reports/tests/
+            build/test-results/test/
+            build/jqwik-database
