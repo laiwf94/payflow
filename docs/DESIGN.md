@@ -401,10 +401,15 @@ is.
 
 `POST /v1/orders/{id}/refunds` takes exactly one of `amount` or `lines`. A line refund is priced
 from the order itself, never by the client: each unit comes back at what the order paid for it.
-When a sku is on more than one line, possibly at different prices, units come back from the
-first line first, after the units earlier refunds that haven't failed already took. So however a
-merchant splits a sku's units across refunds, they add up to what those units cost
-(`RefundShareTest`). The service refuses, under the order's lock, a sku that isn't on the order
+When a sku is on more than one line, possibly at different prices, its units are numbered across
+those lines in order, and a refund takes the lowest-numbered units that no refund that hasn't
+failed holds. It records which ones in `refunds.line_units` (`{sku: [[first, count], ...]}`). So
+however a merchant splits a sku's units across refunds, they add up to what those units cost
+(`RefundShareTest`), and the units of a refund that failed are taken again first, at their own
+price. Counting the units held and taking the ones after that count, as the service did before
+#85, priced the next refund at units a later refund still held once an earlier one had failed. A
+line refund an older binary made has no units recorded; it is given the lowest units still free,
+in the order the refunds were made, which is what the count assumed. The service refuses, under the order's lock, a sku that isn't on the order
 or is named twice (`400 invalid_argument`), more of a sku than is left of what was bought (`409
 refund_exceeds_purchased`), and a share larger than what is left of the capture (`409
 refund_exceeds_captured`, so a line refund can be refused once amount refunds have used the

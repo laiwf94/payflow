@@ -6,7 +6,9 @@ import io.github.laiwf94.payflow.order.OrderRepository;
 import io.github.laiwf94.payflow.order.OrderService;
 import io.github.laiwf94.payflow.order.OrderState;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -153,10 +155,11 @@ public class RefundService {
 
   /**
    * Refunds goods: {@code lines} of a completed order, each at the price the order paid for it.
-   * Units of a sku come back from the order's lines in their order, after the units other refunds
-   * have already given back, so a sku sold on two lines at two prices is priced the same way
-   * however its units are split across refunds. Returns the new refund, {@code PENDING}, whose
-   * amount is the lines' share.
+   * Units of a sku come back from the order's lines in their order: the refund takes the first
+   * units no other refund that hasn't failed holds, and records which ones it took, so a sku sold
+   * on two lines at two prices is priced the same way however its units are split across refunds,
+   * and a failed refund's units are taken again before any later ones (#85). Returns the new
+   * refund, {@code PENDING}, whose amount is the lines' share.
    *
    * @throws OrderService.NotFound when the merchant has no such order
    * @throws OrderService.WrongState when the order isn't completed or is already refunded in full
@@ -196,44 +199,58 @@ public class RefundService {
             "lines[" + i + "].sku: " + sku + " is not on this order");
       }
     }
-    Map<String, Long> given = refunds.activeLineQuantities(orderId);
+    Map<String, Set<Integer>> held = refunds.heldUnits(orderId);
+    Map<String, List<Integer>> taken = new LinkedHashMap<>();
     long amount = 0;
     for (RefundLine l : lines) {
-      amount += share(order.items(), l, given.getOrDefault(l.sku(), 0L));
+      Taken t = share(order.items(), l, held.getOrDefault(l.sku(), Set.of()));
+      taken.put(l.sku(), t.units());
+      amount += t.amountMinor();
     }
     long remaining = order.capturedMinor() - refunds.activeTotal(orderId);
     if (amount > remaining) {
       throw new ExceedsCaptured(amount, remaining);
     }
-    return start(order, amount, lines).refund();
+    Refund r = start(order, amount, lines).refund();
+    refunds.recordUnits(r.id(), taken);
+    return r;
   }
 
+  /** The units of one sku a line refund takes, numbered across the order's lines for it. */
+  record Taken(List<Integer> units, long amountMinor) {}
+
   /**
-   * What {@code line} returns: its units priced from the order's lines for that sku, first line
-   * first, skipping the {@code alreadyGiven} units earlier refunds took.
+   * What {@code line} takes and returns: the lowest-numbered units of its sku that no refund in
+   * {@code held} holds, numbering the units of the order's lines for that sku in their order, each
+   * priced at its own line's unit amount. While no line refund has failed, the units held are the
+   * first ones, so this takes the next units after them; a failed refund's units are taken again
+   * first.
+   *
+   * @throws ExceedsPurchased when fewer units are free than {@code line} asks for
    */
-  static long share(List<LineItem> items, RefundLine line, long alreadyGiven) {
-    long skip = alreadyGiven;
-    long wanted = line.quantity();
-    long bought = 0;
+  static Taken share(List<LineItem> items, RefundLine line, Set<Integer> held) {
+    List<Integer> units = new ArrayList<>();
     long amount = 0;
+    long bought = 0;
+    int unit = 0;
     for (LineItem item : items) {
       if (!item.sku().equals(line.sku())) {
         continue;
       }
       bought += item.quantity();
-      long left = item.quantity();
-      long skipped = Math.min(skip, left);
-      skip -= skipped;
-      left -= skipped;
-      long take = Math.min(wanted, left);
-      wanted -= take;
-      amount += take * item.unitAmount();
+      for (int i = 0; i < item.quantity(); i++, unit++) {
+        if (units.size() < line.quantity() && !held.contains(unit)) {
+          units.add(unit);
+          amount += item.unitAmount();
+        }
+      }
     }
-    if (wanted > 0) {
-      throw new ExceedsPurchased(line.sku(), line.quantity(), Math.max(0, bought - alreadyGiven));
+    if (units.size() < line.quantity()) {
+      long all = bought;
+      long free = all - held.stream().filter(u -> u < all).count();
+      throw new ExceedsPurchased(line.sku(), line.quantity(), Math.max(0, free));
     }
-    return amount;
+    return new Taken(List.copyOf(units), amount);
   }
 
   /** The order's refunds, oldest first. */

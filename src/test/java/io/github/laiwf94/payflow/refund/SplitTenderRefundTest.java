@@ -35,6 +35,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -151,14 +152,20 @@ class SplitTenderRefundTest {
    * its saga.
    */
   private Order completed(Tender... split) {
+    return completed(List.of(new LineItem("sku-1", 2, 1000), new LineItem("sku-2", 1, 500)), split);
+  }
+
+  /** An order of {@code items} paid with {@code split} and taken through its saga. */
+  private Order completed(List<LineItem> items, Tender... split) {
+    long total = items.stream().mapToLong(i -> i.quantity() * i.unitAmount()).sum();
     Order o =
         Order.create(
             UUID.randomUUID(),
             "acme",
             null,
             CaptureMode.AUTOMATIC,
-            Money.of(2500, "EUR"),
-            List.of(new LineItem("sku-1", 2, 1000), new LineItem("sku-2", 1, 500)),
+            Money.of(total, "EUR"),
+            items,
             Orders.ADDRESS,
             split[0].method(),
             "corr-split-refund",
@@ -373,6 +380,71 @@ class SplitTenderRefundTest {
     assertThat(svc.refundLines("acme", o.id(), List.of(new RefundLine("sku-1", 2))).amountMinor())
         .as("the lines can be refunded again")
         .isEqualTo(2000);
+  }
+
+  /**
+   * #85: one mug sold at 10.00 and one at 19.99. A refund of a mug (the 10.00 one) fails while a
+   * second (the 19.99 one) partly succeeds and keeps its mug. The next refund of a mug takes the
+   * 10.00 one the failure freed, so the two mugs refunded cost what the order paid for them.
+   */
+  @Test
+  void aLineRefundAfterAFailedOneTakesTheUnitsItFreedAtTheirPrice() {
+    Order o =
+        completed(
+            List.of(new LineItem("sku-1", 1, 1000), new LineItem("sku-1", 1, 1999)),
+            tender("pm_giftcard_ok", 1000),
+            tender("pm_card_ok", 1999));
+    Service svc = service(AllocationPolicy.REVERSE_ORDER);
+    List<RefundLine> mug = List.of(new RefundLine("sku-1", 1));
+    Refund a = svc.refundLines("acme", o.id(), mug);
+    Refund b = svc.refundLines("acme", o.id(), mug);
+    assertThat(List.of(a.amountMinor(), b.amountMinor())).containsExactly(1000L, 1999L);
+    assertThat(refunds.lineUnits(a.id())).containsExactly(Map.entry("sku-1", List.of(0)));
+    assertThat(refunds.lineUnits(b.id())).containsExactly(Map.entry("sku-1", List.of(1)));
+    drain(o, 2);
+    worker.runOnce();
+    assertThat(refund(a).state()).isEqualTo(RefundState.FAILED);
+    assertThat(refund(b).state()).isEqualTo(RefundState.PARTIALLY_FAILED);
+    assertThat(refunds.heldUnits(o.id())).containsExactly(Map.entry("sku-1", Set.of(1)));
+
+    Refund c = svc.refundLines("acme", o.id(), mug);
+
+    assertThat(c.amountMinor()).as("the freed 10.00 mug, not the 19.99 one again").isEqualTo(1000);
+    assertThat(refunds.lineUnits(c.id())).containsExactly(Map.entry("sku-1", List.of(0)));
+    assertThat(b.amountMinor() + c.amountMinor()).isEqualTo(2999);
+    assertThatThrownBy(() -> svc.refundLines("acme", o.id(), mug))
+        .as("both mugs are refunded")
+        .isInstanceOf(RefundService.ExceedsPurchased.class);
+  }
+
+  /**
+   * Line refunds an older binary made record no units. They are given the lowest units still free
+   * in the order they were made, after the refunds that recorded theirs.
+   */
+  @Test
+  void lineRefundsWithNoUnitsRecordedHoldTheLowestFreeUnitsInTurn() {
+    Order o =
+        completed(
+            List.of(new LineItem("sku-1", 2, 500), new LineItem("sku-1", 3, 300)),
+            tender("pm_card_ok", 1900));
+    Service svc = service(AllocationPolicy.REVERSE_ORDER);
+    Refund recorded = svc.refundLines("acme", o.id(), List.of(new RefundLine("sku-1", 1)));
+    Refund old1 = svc.refundLines("acme", o.id(), List.of(new RefundLine("sku-1", 2)));
+    Refund old2 = svc.refundLines("acme", o.id(), List.of(new RefundLine("sku-1", 1)));
+    jdbc.sql("UPDATE refunds SET line_units = NULL WHERE id IN (:ids)")
+        .param("ids", List.of(old1.id(), old2.id()))
+        .update();
+    jdbc.sql("UPDATE refunds SET line_units = '{\"sku-1\": [[1, 1]]}' WHERE id = :id")
+        .param("id", recorded.id())
+        .update();
+
+    assertThat(refunds.heldUnits(o.id()))
+        .as("unit 1 recorded; then 0 and 2, then 3")
+        .containsExactly(Map.entry("sku-1", Set.of(0, 1, 2, 3)));
+    Refund next = svc.refundLines("acme", o.id(), List.of(new RefundLine("sku-1", 1)));
+    assertThat(next.amountMinor()).isEqualTo(300);
+    assertThat(refunds.lineUnits(next.id())).containsExactly(Map.entry("sku-1", List.of(4)));
+    assertThat(refunds.lineUnits(old1.id())).isEmpty();
   }
 
   @Test

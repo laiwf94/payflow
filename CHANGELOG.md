@@ -228,6 +228,12 @@ notes on GitHub link here.
 
 ### Fixed
 
+- A line refund made after a failed one is priced at the units the failure freed. Before, the
+  service counted the units refunds still held and took the ones after that count, so with one
+  mug at 10.00 and one at 19.99, a failed refund of the first and a refund of the second that
+  went through left the next refund of a mug priced at 19.99 again. Each line refund now records
+  which units it holds (V37, `refunds.line_units`) and the next one takes the lowest units that
+  no live refund holds (#85).
 - An authorization whose answer was lost and whose hold the issuer dropped early is no longer
   made a second time on the retry: the lookup now counts the `EXPIRED` payment as the earlier
   attempt, and the order fails as `authorization_expired` with its stock released (#84).

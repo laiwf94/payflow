@@ -9,9 +9,13 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -31,6 +35,8 @@ import tools.jackson.databind.ObjectMapper;
 public class RefundRepository {
 
   private static final TypeReference<List<RefundLine>> LINES = new TypeReference<>() {};
+  private static final TypeReference<Map<String, List<List<Integer>>>> UNITS =
+      new TypeReference<>() {};
 
   private final JdbcClient jdbc;
   private final ObjectMapper json;
@@ -326,6 +332,121 @@ public class RefundRepository {
         .param("order", orderId)
         .query(Long.class)
         .single();
+  }
+
+  /**
+   * Which units of each sku an order's refunds that haven't failed hold, numbered across the
+   * order's lines for that sku in their order (see {@code V37__refund_line_units.sql}). Exact only
+   * while the order is locked, like {@link #activeTotal}.
+   *
+   * <p>A line refund with no units recorded (an older binary made it) is given the lowest units
+   * still free once every recorded refund has taken its own, in the order the refunds were made:
+   * what the count-based pricing it was made by assumed.
+   */
+  public Map<String, Set<Integer>> heldUnits(UUID orderId) {
+    Map<String, Set<Integer>> held = new HashMap<>();
+    List<List<RefundLine>> unrecorded = new ArrayList<>();
+    jdbc.sql(
+            """
+            SELECT lines, line_units FROM refunds
+            WHERE order_id = :order AND state <> 'FAILED' AND lines IS NOT NULL
+            ORDER BY created_at, id
+            """)
+        .param("order", orderId)
+        .query(
+            (RowCallbackHandler)
+                rs -> {
+                  String units = rs.getString("line_units");
+                  if (units == null) {
+                    unrecorded.add(read(rs.getString("lines")));
+                    return;
+                  }
+                  readUnits(units)
+                      .forEach(
+                          (sku, list) ->
+                              held.computeIfAbsent(sku, k -> new TreeSet<>()).addAll(list));
+                });
+    for (List<RefundLine> lines : unrecorded) {
+      for (RefundLine l : lines) {
+        Set<Integer> taken = held.computeIfAbsent(l.sku(), k -> new TreeSet<>());
+        int unit = 0;
+        for (int n = 0; n < l.quantity(); unit++) {
+          if (taken.add(unit)) {
+            n++;
+          }
+        }
+      }
+    }
+    return held;
+  }
+
+  /**
+   * Records which units of each sku line refund {@code refundId} took: {@code units} lists them by
+   * number for each sku.
+   */
+  public void recordUnits(UUID refundId, Map<String, List<Integer>> units) {
+    jdbc.sql("UPDATE refunds SET line_units = CAST(:units AS jsonb) WHERE id = :id")
+        .param("id", refundId)
+        .param("units", writeUnits(units))
+        .update();
+  }
+
+  /** The units line refund {@code refundId} holds, by sku; empty when none are recorded. */
+  public Map<String, List<Integer>> lineUnits(UUID refundId) {
+    return jdbc.sql("SELECT line_units FROM refunds WHERE id = :id")
+        .param("id", refundId)
+        .query(String.class)
+        .optional()
+        .map(this::readUnits)
+        .orElse(Map.of());
+  }
+
+  /** {@code {sku: [[first, count], ...]}}: each sku's units as ascending runs. */
+  private String writeUnits(Map<String, List<Integer>> units) {
+    Map<String, List<List<Integer>>> runs = new TreeMap<>();
+    units.forEach(
+        (sku, list) -> {
+          List<List<Integer>> out = new ArrayList<>();
+          List<Integer> sorted = list.stream().sorted().toList();
+          for (int i = 0; i < sorted.size(); ) {
+            int j = i;
+            while (j + 1 < sorted.size() && sorted.get(j + 1) == sorted.get(j) + 1) {
+              j++;
+            }
+            out.add(List.of(sorted.get(i), j - i + 1));
+            i = j + 1;
+          }
+          runs.put(sku, out);
+        });
+    try {
+      return json.writeValueAsString(runs);
+    } catch (JacksonException e) {
+      throw new IllegalStateException("can't serialise refund units", e);
+    }
+  }
+
+  private Map<String, List<Integer>> readUnits(String value) {
+    Map<String, List<List<Integer>>> runs;
+    try {
+      runs = json.readValue(value, UNITS);
+    } catch (JacksonException e) {
+      throw new IllegalStateException("stored refund units are not valid JSON", e);
+    }
+    Map<String, List<Integer>> out = new LinkedHashMap<>();
+    runs.forEach(
+        (sku, list) -> {
+          List<Integer> units = new ArrayList<>();
+          for (List<Integer> run : list) {
+            if (run.size() != 2 || run.get(0) < 0 || run.get(1) < 1) {
+              throw new IllegalStateException("stored refund units have a bad run " + run);
+            }
+            for (int u = run.get(0); u < run.get(0) + run.get(1); u++) {
+              units.add(u);
+            }
+          }
+          out.put(sku, List.copyOf(units));
+        });
+    return out;
   }
 
   /**
