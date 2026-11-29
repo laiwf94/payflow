@@ -89,8 +89,9 @@ public class OrderTransitions {
    */
   @Transactional
   public boolean create(Order order, List<Tender> tenders) {
-    if (tenders.isEmpty() || tenders.size() > 16) {
-      throw new IllegalArgumentException("an order has 1 to 16 tenders, not " + tenders.size());
+    if (tenders.isEmpty() || tenders.size() > OrderService.MAX_TENDERS) {
+      throw new IllegalArgumentException(
+          "an order has 1 to " + OrderService.MAX_TENDERS + " tenders, not " + tenders.size());
     }
     Money sum = null;
     for (Tender t : tenders) {

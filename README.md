@@ -186,7 +186,7 @@ The full contract is [openapi.yaml](src/main/resources/static/openapi.yaml), als
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/orders` | Create an order; the saga starts once it commits. Returns `201` in `PENDING`. An optional `merchant_reference` is unique per merchant; `capture_mode` is `automatic` (default) or `manual`. |
+| `POST /v1/orders` | Create an order; the saga starts once it commits. Returns `201` in `PENDING`. An optional `merchant_reference` is unique per merchant; `capture_mode` is `automatic` (default) or `manual`. Pay with one `payment_method`, or split the total with `tenders` (1-16 of `payment_method` and `amount`, adding up to the total in the order's currency); the order lists its `tenders` with each one's provider, routing rule, state and money. |
 | `GET /v1/orders` | The merchant's orders, newest first, up to 100 a page with a signed `next_cursor`. Filters: `state`, `created_gte`, `created_lt`, `currency`, `merchant_reference`. |
 | `GET /v1/orders/{id}` | The order, with payment, shipment and failure details, and `refunds`: its ten newest refunds, `has_more`, and the `pending_amount` still on its way back. |
 | `POST /v1/orders/{id}/cancel` | Cancel before capture. `202`; the saga unwinds and ends `CANCELLED`, with `cancel_reason: requested`. |
@@ -236,7 +236,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 | Re-authorization | Real steps over HTTP, the extension timer and one clock for the saga, timers, requests and the provider: a waiting order is extended once at the timer's due time, not a microsecond early, records the provider's new expiry and `reauthorized_at`, writes `order.payment_reauthorized`, and is captured after its first expiry; one still waiting fails at the new expiry without a second extension; a hold the issuer dropped early fails the order as `authorization_expired` from the extension or the capture, with nothing taken and stock released; a lost extension answer is found by lookup and never repeated, even with provider keys off; an outage retries on a fresh step clock; a capture or cancel leaves nothing to extend. The simulator's expiry, extension, early-expiry rate and control API are tested on their own and over HTTP. |
 | Outbox and consumer | Three relays at once keep each order's events in sequence; a crash after sending produces duplicates, never gaps; every event delivered twice lands once; poison records go to the dead-letter topic. |
 | Idempotency | Replays, replayed errors, reuse with another body or path, 20 concurrent duplicates creating one order, takeover of an abandoned key, rollback and release on a 5xx. A taken `merchant_reference` is a 409 that replays with its own key, and 20 concurrent creates with one reference make one order. |
-| API | Every endpoint and error code over real HTTP, and a validation matrix: zero, negative, bounds and bounds+1, wrong types, decimals, strings for numbers, 5,000-character fields, emoji, RTL and CJK text, script tags, control characters, unknown currencies and countries, oversized and chunked bodies. |
+| API | Every endpoint and error code over real HTTP, and a validation matrix: zero, negative, bounds and bounds+1, wrong types, decimals, strings for numbers, 5,000-character fields, emoji, RTL and CJK text, script tags, control characters, unknown currencies and countries, oversized and chunked bodies, and tenders that don't add up, are in another currency, number 0 or 17, or come with a `payment_method`. A split order over HTTP captures each tender, and a decline on the second voids the first. |
 | Listing | jqwik pages through two merchants' orders with random filters and page sizes while orders keep arriving, many tied on `created_at`, and every page boundary goes through a signed cursor: no order is repeated, none that existed when paging began is skipped, and the order is strictly newest first. Over HTTP, two threads insert while 300 orders are paged; a flipped bit, another merchant's cursor or changed filters is a 400. |
 | Rolling restart | Outside the gate, against the compose stack: `examples/rolling-restart.py` pages 10,000 orders of two merchants across two instances while each is stopped with `SIGTERM` and started again under load, and checks every listing and every provider ledger. |
 | Holds end to end | Outside the gate, against the compose stack: `examples/holds.sh` kills the service with `SIGKILL` inside three unpaid orders' 5 s reservation window and checks that the next instance cancels each once, no earlier than due, with its stock released; then a manual-capture order is re-authorized once before its 20 s hold lapses and captured after the first expiry, with exactly `authorize`, `reauthorize` and `capture` on the provider's ledger. |
@@ -253,7 +253,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 All of it runs against real Postgres and Redpanda through Testcontainers.
 
 ```console
-$ ./gradlew check          # format, Error Prone, 638 tests, 90% line coverage floor (currently 94%)
+$ ./gradlew check          # format, Error Prone, 667 tests, 90% line coverage floor (currently 94%)
 $ ./bench/run.sh           # end-to-end benchmark
 $ ./bench/timers.sh        # 10,000 timers due in one second, three instances
 ```

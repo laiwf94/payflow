@@ -1,10 +1,12 @@
 package io.github.laiwf94.payflow.api;
 
+import io.github.laiwf94.payflow.money.Money;
 import io.github.laiwf94.payflow.order.CaptureMode;
 import io.github.laiwf94.payflow.order.LineItem;
 import io.github.laiwf94.payflow.order.Order;
 import io.github.laiwf94.payflow.order.OrderPosition;
 import io.github.laiwf94.payflow.order.OrderService;
+import io.github.laiwf94.payflow.order.OrderTransitions;
 import io.github.laiwf94.payflow.order.ShippingAddress;
 import io.github.laiwf94.payflow.refund.OrderRefunds;
 import io.github.laiwf94.payflow.refund.Refund;
@@ -91,6 +93,17 @@ class OrderController {
             new ShippingAddress(
                 a.name(), a.line1(), a.line2(), a.city(), a.postalCode(), a.country()),
             req.paymentMethod(),
+            req.tenders() == null
+                ? null
+                : req.tenders().stream()
+                    .map(
+                        t ->
+                            new OrderTransitions.Tender(
+                                t.paymentMethod(),
+                                Money.of(
+                                    t.amount(),
+                                    t.currency() == null ? req.currency() : t.currency())))
+                    .toList(),
             RequestIds.of(http));
     return ResponseEntity.created(URI.create("/v1/orders/" + o.id())).body(views.of(o));
   }

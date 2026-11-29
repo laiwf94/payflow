@@ -183,8 +183,17 @@ fenced, nothing is written. A move to `FAILED` or `CANCELLED` also settles any t
 
 A new order gets one `pending` tender for its whole amount from the insert trigger.
 `OrderTransitions.create(order, tenders)` splits that row into several in the same transaction,
-up to 16 tenders, which must add up to the order in its currency. The API takes one tender until
-the tenders array arrives.
+up to 16 tenders, which must add up to the order in its currency.
+
+`POST /v1/orders` takes either `payment_method`, one tender for the whole total, or `tenders`, an
+array of `payment_method` and `amount` (and an optional `currency`, which must be the order's).
+Exactly one of the two is given. Bean Validation checks each tender's shape; `OrderService`
+checks the currency and the sum, because only it computes the total from the items, and refuses
+with `400 invalid_argument` before anything is written. The order's own `payment_method` column
+holds the first tender's method. The response lists `tenders` by position with each one's
+provider and routing rule, state, provider payment id, money and hold. Its `payment` block stays
+the summary it always was, so an order paid one way reads exactly as before: the first tender's
+provider id, captured and refunded summed across tenders, and the earliest hold.
 
 #### Routing between providers
 

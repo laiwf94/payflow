@@ -2,6 +2,7 @@ package io.github.laiwf94.payflow.order;
 
 import io.github.laiwf94.payflow.money.InvalidMoneyException;
 import io.github.laiwf94.payflow.money.Money;
+import io.github.laiwf94.payflow.order.OrderTransitions.Tender;
 import io.github.laiwf94.payflow.saga.SagaWorker;
 import java.time.Clock;
 import java.time.Instant;
@@ -23,6 +24,9 @@ public class OrderService {
 
   private static final Logger log = LoggerFactory.getLogger(OrderService.class);
   private static final Set<String> COUNTRIES = Set.of(Locale.getISOCountries());
+
+  /** The most tenders one order can be paid with. */
+  public static final int MAX_TENDERS = 16;
 
   /** Another merchant's order is reported exactly like a missing one. */
   public static final class NotFound extends RuntimeException {
@@ -73,8 +77,14 @@ public class OrderService {
   /**
    * Creates an order in {@code PENDING}. The saga starts once the transaction commits.
    *
+   * <p>The order is paid with {@code paymentMethod} for the whole total, or with {@code tenders},
+   * authorized in the order given: exactly one of the two is non-null. Tenders must all be in the
+   * order's currency and add up to its total.
+   *
    * @throws InvalidMoneyException when the total overflows the per-charge cap
-   * @throws IllegalArgumentException when the country isn't an ISO 3166 code
+   * @throws IllegalArgumentException when the country isn't an ISO 3166 code, when neither or both
+   *     of {@code paymentMethod} and {@code tenders} are given, or when the tenders are not in the
+   *     order's currency or don't add up to its total
    * @throws ReferenceInUse when {@code merchantReference} names another of the merchant's orders
    */
   // A refused request writes nothing, and the caller (the idempotency filter) still has to commit
@@ -88,7 +98,12 @@ public class OrderService {
       String currency,
       ShippingAddress address,
       String paymentMethod,
+      List<Tender> tenders,
       String correlationId) {
+    if ((paymentMethod == null) == (tenders == null)) {
+      throw new IllegalArgumentException(
+          "payment_method: give exactly one of payment_method and tenders");
+    }
     if (!COUNTRIES.contains(address.country())) {
       throw new IllegalArgumentException("shipping_address.country: unknown country code");
     }
@@ -97,6 +112,8 @@ public class OrderService {
       Money line = Money.of(i.unitAmount(), currency).times(i.quantity());
       total = total == null ? line : total.plus(line);
     }
+    List<Tender> split =
+        tenders == null ? List.of(new Tender(paymentMethod, total)) : checked(tenders, total);
     Order order =
         Order.create(
             UUID.randomUUID(),
@@ -106,10 +123,10 @@ public class OrderService {
             total,
             items,
             address,
-            paymentMethod,
+            split.getFirst().method(),
             correlationId,
             clock.instant());
-    if (!transitions.create(order)) {
+    if (!transitions.create(order, split)) {
       throw new ReferenceInUse(
           repo.findByReference(merchantId, merchantReference)
               .map(o -> "merchant_reference is already used by order " + o.id())
@@ -118,6 +135,33 @@ public class OrderService {
     wakeWorkerAfterCommit();
     log.info("order {} created for {} {}", order.id(), total.minorUnits(), currency);
     return order;
+  }
+
+  /**
+   * {@code tenders} when they are all in {@code total}'s currency and add up to it. The messages
+   * name the field the way the API spells it.
+   */
+  private static List<Tender> checked(List<Tender> tenders, Money total) {
+    if (tenders.isEmpty() || tenders.size() > MAX_TENDERS) {
+      throw new IllegalArgumentException(
+          "tenders: an order has 1 to " + MAX_TENDERS + " tenders, not " + tenders.size());
+    }
+    long sum = 0;
+    for (int i = 0; i < tenders.size(); i++) {
+      Money amount = tenders.get(i).amount();
+      if (!amount.currencyCode().equals(total.currencyCode())) {
+        throw new IllegalArgumentException(
+            "tenders[%d].currency: must be the order's currency %s, not %s"
+                .formatted(i, total.currencyCode(), amount.currencyCode()));
+      }
+      sum += amount.minorUnits();
+    }
+    if (sum != total.minorUnits()) {
+      throw new IllegalArgumentException(
+          "tenders: amounts add up to %d, not the order's total of %d %s"
+              .formatted(sum, total.minorUnits(), total.currencyCode()));
+    }
+    return List.copyOf(tenders);
   }
 
   /**

@@ -25,6 +25,11 @@ notes on GitHub link here.
 
 ### Added
 
+- Split tender on `POST /v1/orders` (#27): `tenders`, 1-16 of `payment_method` and `amount`,
+  instead of `payment_method`. The amounts must add up to the total in the order's currency, or
+  the order is `400 invalid_argument` and nothing is written. Tenders are authorized in the order
+  given, and a decline voids the ones already held, last first. Every order now shows `tenders`,
+  each with its provider, routing rule, state, payment id and money; `payment` sums them.
 - `GET /v1/orders`: the merchant's orders, newest first, with keyset pagination and an
   HMAC-signed opaque cursor (`next_cursor`, `has_more`, `limit` 1-100). Filters: `state`,
   `created_gte`, `created_lt`, `currency` and `merchant_reference`. A forged, foreign or reused

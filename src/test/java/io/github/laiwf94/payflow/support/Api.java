@@ -96,6 +96,14 @@ public final class Api {
     return "{\"merchant_reference\":\"" + escaped + "\"," + orderBody().strip().substring(1);
   }
 
+  /**
+   * {@link #orderBody()}, whose total is 2500 EUR, paid with {@code tenders} (a JSON array) instead
+   * of a {@code payment_method}.
+   */
+  public static String splitOrderBody(String tenders) {
+    return orderBody().replace("\"payment_method\":\"pm_card_ok\"", "\"tenders\":" + tenders);
+  }
+
   /** {@link #orderBody()} for an order the merchant captures: {@code capture_mode} manual. */
   public static String manualOrderBody() {
     return "{\"capture_mode\":\"manual\"," + orderBody().strip().substring(1);

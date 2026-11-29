@@ -306,6 +306,62 @@ class OpenApiContractTest {
         .isEqualTo("PARTIALLY_FAILED");
   }
 
+  /**
+   * An order paid two ways, from a request the spec describes to the order with its tenders: the
+   * spec accepts exactly the payment shapes the API does, and the 201, the completed order and the
+   * 400 for tenders that don't add up all match it.
+   */
+  @Test
+  void aSplitTenderOrderMatchesTheSpec() {
+    var json = new tools.jackson.databind.ObjectMapper();
+    Object create = Map.of("$ref", "#/components/schemas/CreateOrder");
+    String split =
+        Api.splitOrderBody(
+            """
+            [{"payment_method":"pm_giftcard_ok","amount":1000},
+             {"payment_method":"pm_card_ok","amount":1500,"currency":"EUR"}]""");
+    String both =
+        Api.orderBody()
+            .replace(
+                "\"currency\":\"EUR\"",
+                "\"currency\":\"EUR\",\"tenders\":[{\"payment_method\":\"pm_card_ok\",\"amount\":2500}]");
+    String neither = Api.orderBody().replace(",\n \"payment_method\":\"pm_card_ok\"", "");
+    assertThat(neither).doesNotContain("payment_method");
+    assertThat(validator.validate(json.readTree(split), create)).isEmpty();
+    assertThat(validator.validate(json.readTree(Api.orderBody()), create)).isEmpty();
+    assertThat(validator.validate(json.readTree(both), create))
+        .containsExactly("$: matches 2 of the oneOf schemas, not exactly one");
+    assertThat(validator.validate(json.readTree(neither), create))
+        .containsExactly("$: matches 0 of the oneOf schemas, not exactly one");
+    assertThat(api.post("/v1/orders", both).status()).isEqualTo(400);
+    assertThat(api.post("/v1/orders", neither).status()).isEqualTo(400);
+
+    Api.Response created = api.post("/v1/orders", split);
+    record("POST /v1/orders", created);
+    assertThat(created.status()).isEqualTo(201);
+    assertThat(created.json().get("tenders")).hasSize(2);
+    while (worker.runOnce() > 0) {
+      Thread.onSpinWait();
+    }
+    Api.Response order = api.get("/v1/orders/" + created.json().get("id").asString());
+    record("GET /v1/orders/{id}", order);
+    assertThat(order.json().get("state").asString()).isEqualTo("COMPLETED");
+    assertThat(order.json().get("tenders"))
+        .extracting(t -> t.get("state").asString() + ":" + t.get("captured_amount").asLong())
+        .containsExactly("captured:1000", "captured:1500");
+    record("GET /v1/orders", api.get("/v1/orders"));
+
+    Api.Response refused =
+        api.post(
+            "/v1/orders",
+            Api.splitOrderBody(
+                """
+                [{"payment_method":"pm_giftcard_ok","amount":1000},
+                 {"payment_method":"pm_card_ok","amount":1501}]"""));
+    record("POST /v1/orders", refused);
+    assertThat(refused.errorCode()).isEqualTo("invalid_argument");
+  }
+
   /** Every documented answer of the webhook endpoint routes. */
   private void webhookEndpoints(Api anonymous, String missing, String tooLarge) {
     String hooks = "/v1/webhook_endpoints";

@@ -8,9 +8,9 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Checks JSON against the subset of JSON Schema the OpenAPI document uses: type, required,
- * properties, additionalProperties false, enum, pattern, min/max, minItems/maxItems, items and
- * local $ref. Small enough to read in one go, which is the point: the spec is tested against the
- * responses, not against another library's interpretation.
+ * properties, additionalProperties false, enum, pattern, min/max, minItems/maxItems, items, oneOf
+ * and local $ref. Small enough to read in one go, which is the point: the spec is tested against
+ * the responses, not against another library's interpretation.
  */
 final class SchemaValidator {
 
@@ -38,6 +38,19 @@ final class SchemaValidator {
       errors.add(path + ": expected " + type + " but was " + v.getNodeType());
       return;
     }
+    if (s.containsKey("oneOf")) {
+      int matched = 0;
+      for (Object branch : (List<Object>) s.get("oneOf")) {
+        List<String> branchErrors = new ArrayList<>();
+        check(v, branch, path, branchErrors);
+        if (branchErrors.isEmpty()) {
+          matched++;
+        }
+      }
+      if (matched != 1) {
+        errors.add(path + ": matches " + matched + " of the oneOf schemas, not exactly one");
+      }
+    }
     if (s.containsKey("enum") && !((List<Object>) s.get("enum")).contains(v.asString())) {
       errors.add(path + ": " + v.asString() + " is not one of " + s.get("enum"));
     }
@@ -55,7 +68,7 @@ final class SchemaValidator {
         && v.asString().length() > ((Number) s.get("maxLength")).intValue()) {
       errors.add(path + ": too long");
     }
-    if ("object".equals(type)) {
+    if (v.isObject()) {
       Map<String, Object> props = (Map<String, Object>) s.getOrDefault("properties", Map.of());
       for (Object r : (List<Object>) s.getOrDefault("required", List.of())) {
         if (!v.has((String) r)) {
@@ -70,7 +83,7 @@ final class SchemaValidator {
         }
       }
     }
-    if ("array".equals(type)) {
+    if (v.isArray()) {
       if (s.containsKey("minItems") && v.size() < ((Number) s.get("minItems")).intValue()) {
         errors.add(path + ": too few items");
       }
