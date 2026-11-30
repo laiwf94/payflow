@@ -274,6 +274,21 @@ adapter over real sockets. `RoutingSagaTest` runs routed orders end to end on bo
 The control API's ledger shows both providers (`secondary_payments`,
 `secondary_payment_operations`, `secondary_refunds`). `reset` clears both.
 
+The compose stack routes by one rule, set through environment variables
+(`PAYFLOW_ROUTING_RULES_0_ID=gbp-cards`, `..._PROVIDER=secondary`, `..._CURRENCIES=GBP`,
+`..._METHODS=pm_card_*`). Only card tenders in pounds go to the second provider. Every other example
+pays in euros and still runs wholly at the first provider, so its ledger checks are unchanged.
+`ComposeRoutingTest` binds the compose file's variables the way Spring binds the environment and
+checks those routes. `examples/demo.sh` runs split tender end to end against the stack:
+
+| Scenario | Tenders | What both ledgers show |
+|---|---|---|
+| 8 | gift card 2000 (first provider, `default`) and card 1300 (second, `gbp-cards`) | `authorize 2000, capture 2000` at the first; `authorize 1300, capture 1300` at the second; nothing of either tender at the other provider |
+| 9 | the same, with `pm_card_declined` | `authorize 2000, void 2000` at the first; `decline 1300` at the second; the order `FAILED payment_declined`, tenders `voided` and `declined`, no shipment |
+| 10 | a refund of 1650 of scenario 8's order, `reverse_order` | shares `tender 2: 1300`, then `tender 1: 350`, both `SUCCEEDED`; one refund of 1300 at the second provider and one of 350 at the first; tenders `refunded` and `partially_refunded` |
+
+The script asserts every row and exits non-zero on any difference.
+
 #### The mirror for older binaries
 
 The table arrived expand before contract. Before the steps owned the rows, an `AFTER INSERT OR

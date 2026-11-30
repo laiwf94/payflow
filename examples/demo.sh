@@ -4,7 +4,9 @@
 #   docker compose up -d --build && ./examples/demo.sh
 #
 # Needs curl and jq. Each scenario prints the order's final state and what the fake payment
-# provider recorded for it, so you can check nobody was charged twice.
+# providers recorded for it, so you can check nobody was charged twice. Scenarios 8 to 10 pay one
+# order with a gift card at the first provider and a card at the second (the compose stack routes
+# card tenders in GBP there), and fail the run if either provider's ledger is not what is owed.
 set -euo pipefail
 
 API=${API:-http://127.0.0.1:${PAYFLOW_HOST_PORT:-8080}}
@@ -53,6 +55,48 @@ show() { # id
     jq -c '{state, amount, failure: .failure.code, captured: .payment.captured_amount, refunded: .payment.refunded_amount, tracking: .shipment.tracking_number}'
   curl -fsS "$SIM/sim/control/ledger?reference=$1" -H "Authorization: Bearer $SIM_KEY" |
     jq -c '{provider_operations: [.payment_operations[] | "\(.operation) \(.amount)"], shipment: .shipment.status}'
+}
+
+split_body() { # card_method: a gift card for 20.00 and a card for 13.00, in pounds
+  cat <<EOF
+{"items":[{"sku":"mug","quantity":2,"unit_amount":1250},{"sku":"tea","quantity":1,"unit_amount":800}],
+ "currency":"GBP",
+ "shipping_address":{"name":"Alice Example","line1":"1 Main Street","city":"Springfield",
+                     "postal_code":"12345","country":"GB"},
+ "tenders":[{"payment_method":"pm_giftcard_ok","amount":2000},{"payment_method":"$1","amount":1300}]}
+EOF
+}
+
+create_split() { # card_method
+  curl -fsS "$API/v1/orders" -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+    -H "Idempotency-Key: $(uuidgen)" -d "$(split_body "$1")" | jq -r .id
+}
+
+ledger() { # reference
+  curl -fsS "$SIM/sim/control/ledger?reference=$1" -H "Authorization: Bearer $SIM_KEY"
+}
+
+# What each tender's provider recorded under that tender's reference (the order id for tender 1,
+# <order id>-2 for tender 2), and that the other provider recorded nothing there.
+split_ledgers() { # id
+  jq -n -c --argjson one "$(ledger "$1")" --argjson two "$(ledger "$1-2")" '{
+    first_provider: [$one.payment_operations[] | "\(.operation) \(.amount)"],
+    first_refunds: [$one.refunds[].amount],
+    second_provider: [$two.secondary_payment_operations[] | "\(.operation) \(.amount)"],
+    second_refunds: [$two.secondary_refunds[].amount],
+    elsewhere: ($one.secondary_payment_operations + $two.payment_operations | length),
+    reservation: $one.reservation.status, shipment: $one.shipment.status}'
+}
+
+tenders() { # id
+  curl -fsS "$API/v1/orders/$1" -H "Authorization: Bearer $KEY" |
+    jq -c '{state, failure: .failure.code, captured: .payment.captured_amount,
+            refunded: .payment.refunded_amount,
+            tenders: [.tenders[] | "\(.payment_method) \(.amount) at \(.provider) (\(.routing_rule)): \(.state), captured \(.captured_amount), refunded \(.refunded_amount)"]}'
+}
+
+expect() { # description jq-filter json
+  jq -e "$2" <<< "$3" > /dev/null || { echo "expected $1, got $3" >&2; exit 1; }
 }
 
 stock() { # sku
@@ -139,10 +183,55 @@ jq -e '[.refunds[].amount] == [1250] and [.restocks[].lines] == [[{"sku":"mug","
   <<< "$ledger" > /dev/null || { echo "expected one refund of 1250 and one mug restocked" >&2; exit 1; }
 (( shelf_after == shelf_before + 1 )) || { echo "expected exactly one mug back on the shelf" >&2; exit 1; }
 
-say "Event timeline for the last order (from Kafka, through the consumer)"
+say "8. Split tender: a gift card at the first provider, a card at the second"
+split=$(create_split pm_card_ok)
+wait_for "$split" COMPLETED
+t=$(tenders "$split"); echo "$t"
+l=$(split_ledgers "$split"); echo "$l"
+expect "both tenders captured, each at the provider its route names" '.captured == 3300 and .tenders == [
+  "pm_giftcard_ok 2000 at primary (default): captured, captured 2000, refunded 0",
+  "pm_card_ok 1300 at secondary (gbp-cards): captured, captured 1300, refunded 0"]' "$t"
+expect "one authorization and one capture per tender, at its own provider only" \
+  '.first_provider == ["authorize 2000", "capture 2000"] and .second_provider == ["authorize 1300", "capture 1300"]
+   and .elsewhere == 0 and .shipment != null' "$l"
+
+say "9. Split tender: the card at the second provider declines, the gift card's hold is voided"
+id=$(create_split pm_card_declined)
+wait_for "$id" FAILED
+t=$(tenders "$id"); echo "$t"
+l=$(split_ledgers "$id"); echo "$l"
+expect "a declined order holding nothing on either tender" '.failure == "payment_declined" and .captured == 0
+  and [.tenders[] | split(": ")[1] | split(",")[0]] == ["voided", "declined"]' "$t"
+expect "the gift card voided at the first provider and the card declined at the second" \
+  '.first_provider == ["authorize 2000", "void 2000"] and .second_provider == ["decline 1300"]
+   and .elsewhere == 0 and .shipment == null' "$l"
+
+say "10. Refund half of the split order from scenario 8, last tender first"
+curl -fsS "$API/v1/orders/$split/refunds" -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -H "Idempotency-Key: $(uuidgen)" -d '{"amount":1650}' |
+  jq -c '{refund: .id, state, amount, allocation_policy}'
+wait_for "$split" PARTIALLY_REFUNDED
 for _ in $(seq 1 120); do
-  curl -fsS "$API/v1/orders/$id/events" -H "Authorization: Bearer $KEY" |
+  r=$(curl -fsS "$API/v1/orders/$split/refunds" -H "Authorization: Bearer $KEY" | jq -c '.data[0]')
+  [[ $(jq -r .state <<< "$r") != PENDING ]] && break
+  sleep 0.25
+done
+jq -c '{refund: .id, state, amount, refunded, allocation_policy,
+        shares: [.tenders[] | "tender \(.tender) \(.payment_method) \(.amount): \(.state)"]}' <<< "$r"
+t=$(tenders "$split"); echo "$t"
+l=$(split_ledgers "$split"); echo "$l"
+expect "the refund split 1300 to the card and 350 to the gift card" '.state == "SUCCEEDED" and .refunded == 1650
+  and [.tenders[] | [.tender, .amount, .state]] == [[2, 1300, "SUCCEEDED"], [1, 350, "SUCCEEDED"]]' "$r"
+expect "each tender refunded no more than it captured" '.refunded == 1650 and .tenders == [
+  "pm_giftcard_ok 2000 at primary (default): partially_refunded, captured 2000, refunded 350",
+  "pm_card_ok 1300 at secondary (gbp-cards): refunded, captured 1300, refunded 1300"]' "$t"
+expect "one refund at each provider, for that tender's share" \
+  '.first_refunds == [350] and .second_refunds == [1300] and .elsewhere == 0' "$l"
+
+say "Event timeline for the split order (from Kafka, through the consumer)"
+for _ in $(seq 1 120); do
+  curl -fsS "$API/v1/orders/$split/events" -H "Authorization: Bearer $KEY" |
     jq -e '.data | map(.event_type) | index("order.partially_refunded")' > /dev/null && break
   sleep 0.5
 done
-curl -fsS "$API/v1/orders/$id/events" -H "Authorization: Bearer $KEY" | jq -r '.data[] | "\(.seq)\t\(.event_type)"'
+curl -fsS "$API/v1/orders/$split/events" -H "Authorization: Bearer $KEY" | jq -r '.data[] | "\(.seq)\t\(.event_type)"'

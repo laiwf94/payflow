@@ -30,6 +30,28 @@ notes on GitHub link here.
   the order is `400 invalid_argument` and nothing is written. Tenders are authorized in the order
   given, and a decline voids the ones already held, last first. Every order now shows `tenders`,
   each with its provider, routing rule, state, payment id and money; `payment` sums them.
+- Refunds split across tenders by an allocation policy (#27), set by
+  `PAYFLOW_REFUND_ALLOCATION_POLICY`: `reverse_order` (the default, last tender first),
+  `proportional` or `card_first`. Each tender's share is a row of its own (V33
+  `refund_allocations`), made and recorded in turn at that tender's provider, and no share asks a
+  tender for more than it captured less what live refunds hold. A refund some tenders refuse is
+  the new state `PARTIALLY_FAILED`, with `refunded` saying how much went back; the rest can be
+  refunded again. The API's `Refund` gains `refunded`, `allocation_policy` and `tenders` (each
+  share's tender, method, amount, state and failure), and `refund.failed` carries `refunded`.
+- A second payment provider and routing (#27). The simulator serves a second provider at
+  `/sim/secondary/payments` with an API and error format of its own, which
+  `HttpSecondaryPaymentGateway` translates; `PAYFLOW_DEPENDENCIES_SECONDARY_BASE_URL` points at
+  it. `payflow.routing` picks each tender's provider by rules on currency, method (exact or a
+  `prefix*`) and merchant, first match wins, falling back to `PAYFLOW_ROUTING_DEFAULT_PROVIDER`.
+  The decision is stored on the tender (`provider`, `routing_rule`, V35/V36) and every later step
+  and refund calls that provider. A configuration it can't route by stops the process at
+  startup. New counter `payflow.routing.decisions{provider, rule}`.
+- A `payments` table with one row per tender (#27, V30, backfilled in batches by V31): method,
+  provider, amount, state, provider payment id, the keys each step sends, and the tender's
+  money and hold, checked by the database like the order's. The payment steps work through the
+  tenders one at a time with a resume point after each, and undo them last tender first. The
+  order row keeps the sums; during a rolling upgrade a trigger keeps the first tender in step
+  with writes from older binaries.
 - `GET /v1/orders`: the merchant's orders, newest first, with keyset pagination and an
   HMAC-signed opaque cursor (`next_cursor`, `has_more`, `limit` 1-100). Filters: `state`,
   `created_gte`, `created_lt`, `currency` and `merchant_reference`. A forged, foreign or reused
@@ -72,6 +94,10 @@ notes on GitHub link here.
   extension is `reauthorization_failed`. Migrations V28 and V29 add
   `reauthorization_requested` and `reauthorized_at`. New counter
   `payflow.holds.reauthorization{outcome}`.
+- `examples/demo.sh` pays with a gift card at the first provider and a card at the second,
+  declines the card, and refunds half of a split order (#27). The compose stack has one routing
+  rule, `gbp-cards`, which sends card tenders in GBP to the second provider; orders in other
+  currencies are routed as before.
 - The chaos property covers split tender and routing (#27): orders of one to three tenders,
   cards that decline and gift cards, routed by the real router to two providers that fail on
   their own, refunds split by a random allocation policy, and tenders refunded directly at the

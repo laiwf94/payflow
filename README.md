@@ -33,12 +33,21 @@ $ docker compose up -d --build
 $ ./examples/demo.sh
 ```
 
-The demo runs seven scenarios against the stack and prints each order's final state next to the fake
+The demo runs ten scenarios against the stack and prints each order's final state next to the fake
 provider's ledger: a happy path, a declined card, a carrier refusing the address after capture
 (refunded), a capture whose answer is lost, an idempotent retry, a `SIGKILL` of the service while an
 authorization is in flight, and a refund of one mug of two whose refund and restock answers are both
 lost, with the provider ignoring idempotency keys. That one prints the provider's refunds, the
-restock and the mugs on the shelf before and after: one refund of 12.50, one mug back. If ports
+restock and the mugs on the shelf before and after: one refund of 12.50, one mug back.
+
+The last three pay in pounds with two tenders, a gift card for 20.00 and a card for 13.00. The
+compose stack has one routing rule, `gbp-cards`, which sends card tenders in GBP to the second
+payment provider, so the gift card stays at the first. Scenario 8 completes such an order, with
+one authorization and one capture per tender, each at its own provider. Scenario 9 has the card
+decline at the second provider, so the gift card's hold is voided at the first. Scenario 10
+refunds half of scenario 8's order. The default `reverse_order` policy takes the card's 13.00 at
+the second provider and 3.50 of the gift card at the first. The script fails if any tender's
+state or either provider's ledger isn't what was owed. If ports
 8080, 8081 or 8090 are taken, set `PAYFLOW_HOST_PORT`, `PAYFLOW_HOST_MANAGEMENT_PORT` and
 `PAYFLOW_HOST_SIMULATOR_PORT` for both commands.
 
@@ -253,7 +262,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 All of it runs against real Postgres and Redpanda through Testcontainers.
 
 ```console
-$ ./gradlew check          # format, Error Prone, 673 tests, 90% line coverage floor (currently 94%)
+$ ./gradlew check          # format, Error Prone, 674 tests, 90% line coverage floor (currently 94%)
 $ ./bench/run.sh           # end-to-end benchmark
 $ ./bench/timers.sh        # 10,000 timers due in one second, three instances
 ```
@@ -311,7 +320,7 @@ src/main/java/io/github/laiwf94/payflow/
   sim         the fake providers (two payment providers with different APIs) and their control
               API
 src/main/resources/db/migration   Flyway migrations
-examples/demo.sh                  failure scenarios against docker compose
+examples/demo.sh                  failure and split-tender scenarios against docker compose
 examples/rolling-restart.py       10,000 orders paged across two instances while both restart
 examples/holds.sh                 hold expiry across a kill, and re-authorization, against docker compose
 examples/holds.compose.yml        the short hold windows holds.sh runs with

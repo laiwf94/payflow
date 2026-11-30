@@ -68,6 +68,12 @@ services:
       # The second payment provider; tenders go there only when routing rules say so.
       PAYFLOW_DEPENDENCIES_SECONDARY_BASE_URL: http://simulator:8090/sim/secondary/payments
       PAYFLOW_DEPENDENCIES_SECONDARY_API_KEY: sim_demo_key_0123456789abcdef
+      # One routing rule: card tenders in pounds go to the second provider, everything else to the
+      # first. The demo's split-tender scenarios pay in GBP; every other example pays in EUR.
+      PAYFLOW_ROUTING_RULES_0_ID: gbp-cards
+      PAYFLOW_ROUTING_RULES_0_PROVIDER: secondary
+      PAYFLOW_ROUTING_RULES_0_CURRENCIES: GBP
+      PAYFLOW_ROUTING_RULES_0_METHODS: "pm_card_*"
       PAYFLOW_DEPENDENCIES_INVENTORY_BASE_URL: http://simulator:8090/sim/inventory/reservations
       PAYFLOW_DEPENDENCIES_INVENTORY_API_KEY: sim_demo_key_0123456789abcdef
       PAYFLOW_DEPENDENCIES_SHIPPING_BASE_URL: http://simulator:8090/sim/shipping/shipments
