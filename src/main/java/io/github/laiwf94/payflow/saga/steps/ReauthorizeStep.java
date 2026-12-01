@@ -66,7 +66,14 @@ class ReauthorizeStep {
   }
 
   StepOutcome execute(Order order, boolean resumed) {
-    Tenders all = Tenders.of(tenders, order);
+    return execute(order, Tenders.of(tenders, order), resumed);
+  }
+
+  /**
+   * Runs with the order's tenders as the worker holds them (see {@link
+   * io.github.laiwf94.payflow.saga.SagaStep}).
+   */
+  StepOutcome execute(Order order, Tenders all, boolean resumed) {
     Optional<Payment> next =
         all.first(p -> p.state() == PaymentState.AUTHORIZED && p.reauthorizedAt() == null);
     if (next.isEmpty()) {

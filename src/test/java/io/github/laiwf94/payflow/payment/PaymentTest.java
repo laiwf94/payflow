@@ -107,6 +107,37 @@ class PaymentTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  @Test
+  void savedPutsEachChangedTenderInPlaceUpdatedAtTheSave() {
+    Instant created = Instant.parse("2026-12-01T10:00:00Z");
+    Instant now = created.plusSeconds(5);
+    UUID order = UUID.randomUUID();
+    Payment first = Payment.create(UUID.randomUUID(), order, 1, "pm_gift", eur(1000), created);
+    Payment second = Payment.create(UUID.randomUUID(), order, 2, "pm_card_ok", eur(1500), created);
+    Payment authorized = second.authorized("pay_2", now.plusSeconds(60));
+
+    List<Payment> after = Payment.saved(List.of(first, second), List.of(authorized), now);
+
+    assertThat(after).extracting(Payment::id).containsExactly(first.id(), second.id());
+    assertThat(after.get(0)).isSameAs(first);
+    assertThat(after.get(1).state()).isEqualTo(PaymentState.AUTHORIZED);
+    assertThat(after.get(1).providerPaymentId()).isEqualTo("pay_2");
+    assertThat(after.get(1).updatedAt()).isEqualTo(now);
+    assertThat(after.get(1).createdAt()).isEqualTo(created);
+    assertThat(Payment.saved(after, List.of(), now)).isSameAs(after);
+  }
+
+  @Test
+  void savedRefusesATenderThatIsNotAmongThem() {
+    Instant now = Instant.parse("2026-12-01T10:00:00Z");
+    UUID order = UUID.randomUUID();
+    Payment held = Payment.create(UUID.randomUUID(), order, 1, "pm_card_ok", eur(1000), now);
+    Payment other = Payment.create(UUID.randomUUID(), order, 2, "pm_card_ok", eur(500), now);
+    assertThatThrownBy(() -> Payment.saved(List.of(held), List.of(other), now))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining(other.id().toString());
+  }
+
   private static Money eur(long minor) {
     return Money.of(minor, "EUR");
   }

@@ -5,6 +5,7 @@ import io.github.laiwf94.payflow.order.Order;
 import io.github.laiwf94.payflow.order.OrderRepository;
 import io.github.laiwf94.payflow.order.OrderState;
 import io.github.laiwf94.payflow.order.OrderTransitions;
+import io.github.laiwf94.payflow.order.OrderTransitions.Claimed;
 import io.github.laiwf94.payflow.order.StateChange;
 import io.github.laiwf94.payflow.payment.Payment;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -36,6 +37,12 @@ import org.springframework.context.SmartLifecycle;
  * runs steps until the order is terminal, has to wait for a retry, or the lease is lost. No
  * database transaction is open while a step talks to a dependency: the lease token, checked on
  * every write, is what keeps two workers from acting on one order.
+ *
+ * <p>Each write is one transaction: the fenced transition that records the step's outcome also
+ * extends the lease and makes the next step due now, and the worker goes straight on to that step
+ * with the row the write returned. The order's tenders are read once, with the claim, and kept
+ * current from the worker's own writes, so a payment step reads nothing before it calls the
+ * provider. A happy-path order costs the claim plus one commit per step.
  *
  * <p>If the process dies mid-step the lease simply expires. The next worker to claim the order is
  * told the work was {@code resumed}, so the step checks what already happened before acting.
@@ -109,29 +116,36 @@ public class SagaWorker implements SmartLifecycle {
 
   /** Claims one batch and processes it on the calling thread. Returns the number claimed. */
   public int runOnce() {
-    List<Claim> claims = repo.claimDue(clock.instant(), props.lease(), props.batchSize());
+    List<Claimed> claims = transitions.claimDue(clock.instant(), props.lease(), props.batchSize());
     claims.forEach(this::process);
     return claims.size();
   }
 
-  void process(Claim claim) {
-    Order order = claim.order();
+  /**
+   * An order as this worker holds it between steps: the row its last write returned and its tenders
+   * as that write left them.
+   */
+  private record Held(Order order, List<Payment> tenders) {}
+
+  void process(Claimed claimed) {
+    Claim claim = claimed.claim();
+    Held held = new Held(claim.order(), claimed.tenders());
     UUID token = claim.leaseToken();
-    boolean resumed = claim.recovered() || order.attempt() > 0;
+    boolean resumed = claim.recovered() || claim.order().attempt() > 0;
     boolean pendingRecovery = claim.recovered();
-    MDC.put("order_id", order.id().toString());
-    MDC.put("correlation_id", order.correlationId());
-    inFlight.put(order.id(), token);
+    MDC.put("order_id", claim.order().id().toString());
+    MDC.put("correlation_id", claim.order().correlationId());
+    inFlight.put(claim.order().id(), token);
     try {
       if (claim.recovered()) {
-        log.info("resuming order in {} after a lease that was not released", order.state());
+        log.info("resuming order in {} after a lease that was not released", claim.order().state());
       }
-      while (order != null && !order.state().isTerminal()) {
+      while (held != null && !held.order().state().isTerminal()) {
         if (draining) {
-          handBack(order, token, pendingRecovery);
+          handBack(held.order(), token, pendingRecovery);
           return;
         }
-        order = step(order, token, resumed);
+        held = step(held, token, resumed);
         resumed = false;
         pendingRecovery = false;
       }
@@ -158,11 +172,12 @@ public class SagaWorker implements SmartLifecycle {
   }
 
   /** Runs one step. Returns the order to continue with, or null to stop. */
-  private Order step(Order order, UUID token, boolean resumed) {
+  private Held step(Held held, UUID token, boolean resumed) {
+    Order order = held.order();
     OrderState state = order.state();
     if (order.cancelRequested() && isForward(state)) {
       return move(
-          order, token, state.compensation(), StepOutcome.Fields.NONE, List.of(), null, null);
+          held, token, state.compensation(), StepOutcome.Fields.NONE, List.of(), null, null);
     }
     SagaStep step = steps.get(state);
     StepOutcome outcome;
@@ -173,7 +188,7 @@ public class SagaWorker implements SmartLifecycle {
       crash.at("before:" + state);
       long started = System.nanoTime();
       try {
-        outcome = step.execute(order, resumed);
+        outcome = step.execute(order, held.tenders(), resumed);
       } catch (RuntimeException e) {
         log.warn("step {} failed unexpectedly", state, e);
         outcome = new StepOutcome.Retry("unexpected " + e.getClass().getSimpleName());
@@ -187,12 +202,12 @@ public class SagaWorker implements SmartLifecycle {
     }
     return switch (outcome) {
       case StepOutcome.Advance a ->
-          move(order, token, a.next(), a.fields(), a.tenders(), null, null);
+          move(held, token, a.next(), a.fields(), a.tenders(), null, null);
       case StepOutcome.Fail f ->
-          move(order, token, f.compensateTo(), f.fields(), f.tenders(), f.code(), f.message());
-      case StepOutcome.Progress p -> progress(order, token, p);
-      case StepOutcome.Retry r -> retry(order, token, r);
-      case StepOutcome.Await a -> await(order, token, a);
+          move(held, token, f.compensateTo(), f.fields(), f.tenders(), f.code(), f.message());
+      case StepOutcome.Progress p -> progress(held, token, p);
+      case StepOutcome.Retry r -> retry(held, token, r);
+      case StepOutcome.Await a -> await(held, token, a);
     };
   }
 
@@ -201,7 +216,8 @@ public class SagaWorker implements SmartLifecycle {
    * where this left off. The attempt count and the step's start stay as they are: progress is not a
    * new attempt, and the step's timeout covers all of its parts.
    */
-  private Order progress(Order order, UUID token, StepOutcome.Progress p) {
+  private Held progress(Held held, UUID token, StepOutcome.Progress p) {
+    Order order = held.order();
     Instant now = clock.instant();
     OrderState state = order.state();
     StateChange.Builder b =
@@ -217,7 +233,7 @@ public class SagaWorker implements SmartLifecycle {
     }
     meters.counter("payflow.saga.progress", "state", state.name()).increment();
     crash.at("committed:" + state);
-    return updated.get();
+    return new Held(updated.get(), Payment.saved(held.tenders(), p.tenders(), now));
   }
 
   /**
@@ -226,7 +242,8 @@ public class SagaWorker implements SmartLifecycle {
    * order while the step ran leaves it due now instead of parked (see {@link
    * OrderRepository#update(UUID, UUID, OrderState, Long, StateChange, Instant)}).
    */
-  private Order await(Order order, UUID token, StepOutcome.Await a) {
+  private Held await(Held held, UUID token, StepOutcome.Await a) {
+    Order order = held.order();
     Instant now = clock.instant();
     OrderState state = order.state();
     if (!now.isBefore(a.until())) {
@@ -234,7 +251,7 @@ public class SagaWorker implements SmartLifecycle {
       log.warn("{} waited until {} with nothing to do: {}", state, a.until(), f.message());
       List<Payment> tenders = new ArrayList<>(a.tenders());
       tenders.addAll(f.tenders());
-      return move(order, token, f.compensateTo(), f.fields(), tenders, f.code(), f.message());
+      return move(held, token, f.compensateTo(), f.fields(), tenders, f.code(), f.message());
     }
     StateChange.Builder wait = StateChange.to(state).attempt(0).nextAttemptAt(a.until());
     if (a.fields().authorizationExpiresAt() != null) {
@@ -252,7 +269,8 @@ public class SagaWorker implements SmartLifecycle {
     return null;
   }
 
-  private Order retry(Order order, UUID token, StepOutcome.Retry r) {
+  private Held retry(Held held, UUID token, StepOutcome.Retry r) {
+    Order order = held.order();
     Instant now = clock.instant();
     OrderState state = order.state();
     int next = order.attempt() + 1;
@@ -261,7 +279,7 @@ public class SagaWorker implements SmartLifecycle {
             || !now.isBefore(order.stepStartedAt().plus(props.stepTimeout())))) {
       log.warn("{} gave up after {} attempts: {}", state, next, r.reason());
       return move(
-          order,
+          held,
           token,
           state.compensation(),
           StepOutcome.Fields.NONE,
@@ -288,14 +306,22 @@ public class SagaWorker implements SmartLifecycle {
     return null;
   }
 
-  private Order move(
-      Order order,
+  /**
+   * Moves the order to {@code next}. Unless {@code next} is terminal the same write keeps the lease
+   * and makes the order due now, so the worker runs the next step at once, inside this claim. The
+   * tenders it returns are {@code held} with {@code tenders} saved over them; a move to {@code
+   * FAILED} or {@code CANCELLED} also cancels tenders still pending, which the returned list does
+   * not show, but nothing runs after a terminal state.
+   */
+  private Held move(
+      Held held,
       UUID token,
       OrderState next,
       StepOutcome.Fields f,
       List<Payment> tenders,
       String failureCode,
       String failureMessage) {
+    Order order = held.order();
     Instant now = clock.instant();
     StateChange.Builder b = StateChange.to(next).attempt(0).stepStartedAt(now);
     if (!next.isTerminal()) {
@@ -315,7 +341,7 @@ public class SagaWorker implements SmartLifecycle {
         .counter("payflow.saga.transitions", "from", order.state().name(), "to", next.name())
         .increment();
     crash.at("committed:" + order.state());
-    return updated.get();
+    return new Held(updated.get(), Payment.saved(held.tenders(), tenders, now));
   }
 
   /** Puts what a step learned from its dependencies into the write. */
@@ -361,8 +387,8 @@ public class SagaWorker implements SmartLifecycle {
     while (running) {
       try {
         int free = Math.min(permits.availablePermits(), props.batchSize());
-        List<Claim> claims =
-            free == 0 ? List.of() : repo.claimDue(clock.instant(), props.lease(), free);
+        List<Claimed> claims =
+            free == 0 ? List.of() : transitions.claimDue(clock.instant(), props.lease(), free);
         // A claim that lands after stop() began is handed straight back by process().
         claims.forEach(this::submit);
         if (claims.size() < free || free == 0) {
@@ -384,7 +410,7 @@ public class SagaWorker implements SmartLifecycle {
     }
   }
 
-  private void submit(Claim c) {
+  private void submit(Claimed c) {
     // Never blocks: the dispatcher is the only acquirer and claimed no more than were free.
     permits.acquireUninterruptibly();
     try {
@@ -404,7 +430,7 @@ public class SagaWorker implements SmartLifecycle {
     } catch (RejectedExecutionException e) {
       // stop() gave up waiting for this poll and shut the executor down under it.
       permits.release();
-      handBack(c.order(), c.leaseToken(), c.recovered());
+      handBack(c.claim().order(), c.claim().leaseToken(), c.claim().recovered());
     }
   }
 

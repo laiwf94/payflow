@@ -698,6 +698,17 @@ retry later, or fail into a compensation. The worker turns that into one fenced 
 outbox event, in one transaction. A new order wakes the dispatcher after commit instead of
 waiting for the 100 ms poll.
 
+Moving on costs nothing extra. The fenced update that records a step also extends the lease and
+makes the order due now, and the worker runs the next step straight from the row it returned,
+still inside the same claim, without another poll. The claim reads the claimed orders' tenders in
+its own transaction (two statements, one commit for the whole batch), and the worker keeps them
+current from its own writes, since a leased order's tenders change only through writes fenced by
+that lease. A payment step therefore reads nothing before it calls the provider. A happy-path
+order costs the claim and one commit per step: five for one tender, where it used to be seven,
+because authorize and capture each read the tenders in a transaction of their own. A two-tender
+order costs seven instead of eleven, and a decline that reverses an earlier tender six instead of
+nine. `SagaCommitsTest` counts them on every build, the way `pg_stat_database` does.
+
 ### Retries
 
 Delays use exponential backoff with full jitter: attempt *n* waits a uniform random
@@ -1726,10 +1737,10 @@ coordinate only through `SKIP LOCKED`, leases and compare-and-set, and nothing i
 between requests. What would change with more volume:
 
 Commits come first. An order costs around a dozen of them (idempotency claim and response, saga
-transitions, inbox), and at the benchmark's saturation point Postgres waits on WAL writes.
-Grouping a worker's transition with the next step's lease extension, or applying several
-consumer events per transaction, would cut that; so would faster storage than a laptop's
-virtual disk.
+transitions, inbox), and at the benchmark's saturation point Postgres waits on WAL writes. The
+saga already runs every step of a claim on one lease with one commit per step (see [Running
+steps](#running-steps)); applying several consumer events per transaction would cut more, and so
+would faster storage than a laptop's virtual disk.
 
 `orders` is updated several times per order and `outbox` is insert-then-update, which makes them
 the hot tables. Partitioning `outbox` by day turns cleanup into dropping partitions instead of

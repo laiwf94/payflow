@@ -57,7 +57,15 @@ class ReversePaymentStep implements SagaStep {
 
   @Override
   public StepOutcome execute(Order order, boolean resumed) {
-    Tenders all = Tenders.of(tenders, order);
+    return reverse(Tenders.of(tenders, order));
+  }
+
+  @Override
+  public StepOutcome execute(Order order, List<Payment> held, boolean resumed) {
+    return reverse(Tenders.of(held, order));
+  }
+
+  private StepOutcome reverse(Tenders all) {
     Optional<Payment> next = all.last(ReversePaymentStep::mayHoldMoney);
     if (next.isEmpty()) {
       return new StepOutcome.Advance(OrderState.RELEASING_INVENTORY, all.money());

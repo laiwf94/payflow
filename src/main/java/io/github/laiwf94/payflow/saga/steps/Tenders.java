@@ -36,7 +36,15 @@ final class Tenders {
    *     step can only retry and be noticed
    */
   static Tenders of(PaymentRepository repo, Order order) {
-    List<Payment> rows = repo.forOrder(order.id());
+    return of(repo.forOrder(order.id()), order);
+  }
+
+  /**
+   * {@code rows}, the tenders of {@code order} by position as the worker holds them.
+   *
+   * @throws IllegalStateException when there are none, as {@link #of(PaymentRepository, Order)}
+   */
+  static Tenders of(List<Payment> rows, Order order) {
     if (rows.isEmpty()) {
       throw new IllegalStateException("order " + order.id() + " has no tenders");
     }

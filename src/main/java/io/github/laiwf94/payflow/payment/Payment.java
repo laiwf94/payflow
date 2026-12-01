@@ -2,6 +2,10 @@ package io.github.laiwf94.payflow.payment;
 
 import io.github.laiwf94.payflow.money.Money;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -176,6 +180,56 @@ public record Payment(
         refunded,
         authorizationExpiresAt,
         reauthorizedAt);
+  }
+
+  /**
+   * {@code all} as they are once {@code changed} have been saved at {@code now}: each changed
+   * tender in place of the row with its id, updated at {@code now}. That is what {@link
+   * PaymentRepository#save} leaves in the database (which keeps {@code updated_at} to the
+   * microsecond), so a worker can keep holding an order's tenders across its own writes without
+   * reading them back.
+   *
+   * @throws IllegalArgumentException when a changed tender is not one of {@code all}
+   */
+  public static List<Payment> saved(List<Payment> all, List<Payment> changed, Instant now) {
+    if (changed.isEmpty()) {
+      return all;
+    }
+    Map<UUID, Payment> byId = new HashMap<>();
+    for (Payment p : changed) {
+      byId.put(p.id(), p);
+    }
+    List<Payment> next = new ArrayList<>(all.size());
+    for (Payment p : all) {
+      Payment c = byId.remove(p.id());
+      next.add(c == null ? p : c.withUpdatedAt(now));
+    }
+    if (!byId.isEmpty()) {
+      throw new IllegalArgumentException("not among the tenders: " + byId.keySet());
+    }
+    return List.copyOf(next);
+  }
+
+  private Payment withUpdatedAt(Instant at) {
+    return new Payment(
+        id,
+        orderId,
+        position,
+        method,
+        provider,
+        routingRule,
+        amount,
+        state,
+        providerPaymentId,
+        authorizeKey,
+        captureKey,
+        reauthorizeKey,
+        capturedMinor,
+        refundedMinor,
+        authorizationExpiresAt,
+        reauthorizedAt,
+        createdAt,
+        at);
   }
 
   private Payment with(

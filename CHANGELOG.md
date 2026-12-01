@@ -248,6 +248,11 @@ notes on GitHub link here.
 
 ### Changed
 
+- Fewer commits per order in the saga (#28). The claim now reads the claimed orders' tenders in
+  its own transaction, and the worker keeps them current from its own fenced writes, so authorize,
+  capture, re-authorize and reverse no longer read them in a transaction of their own. A
+  happy-path order costs the claim plus one commit per step: 5 instead of 7 with one tender, 7
+  instead of 11 with two. `SagaCommitsTest` holds these counts.
 - Migrations V5-V8 add `merchant_reference` and replace the `(merchant_id, created_at DESC)`
   index with `(merchant_id, created_at, id)`. They build indexes `CONCURRENTLY` and validate the
   new CHECK separately, so they run while orders are being taken. Flyway's lock is now

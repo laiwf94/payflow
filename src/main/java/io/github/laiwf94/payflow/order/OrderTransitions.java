@@ -7,6 +7,7 @@ import io.github.laiwf94.payflow.payment.Payment;
 import io.github.laiwf94.payflow.payment.PaymentRepository;
 import io.github.laiwf94.payflow.routing.Router;
 import io.github.laiwf94.payflow.routing.RoutingDecision;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -125,6 +126,34 @@ public class OrderTransitions {
     outbox.write(CREATED, order, null, order.createdAt());
     holds.created(order);
     return true;
+  }
+
+  /** An order leased to a worker, with its tenders by position as they were when it was leased. */
+  public record Claimed(Claim claim, List<Payment> tenders) {
+    public Claimed {
+      tenders = List.copyOf(tenders);
+    }
+  }
+
+  /**
+   * Leases up to {@code limit} due orders ({@link OrderRepository#claimDue}) and reads their
+   * tenders in the same transaction: one commit for the whole batch, where reading the tenders
+   * later would cost one per payment step. The tenders read here are current for as long as the
+   * lease is held, because every later write to them is fenced by the lease this transaction takes:
+   * a worker whose lease this claim replaced either committed before it (and its write is read
+   * here) or is refused once it commits.
+   */
+  @Transactional
+  public List<Claimed> claimDue(Instant now, Duration lease, int limit) {
+    List<Claim> claims = repo.claimDue(now, lease, limit);
+    if (claims.isEmpty()) {
+      return List.of();
+    }
+    Map<UUID, List<Payment>> tenders =
+        payments.forOrders(claims.stream().map(c -> c.order().id()).toList());
+    return claims.stream()
+        .map(c -> new Claimed(c, tenders.getOrDefault(c.order().id(), List.of())))
+        .toList();
   }
 
   /**

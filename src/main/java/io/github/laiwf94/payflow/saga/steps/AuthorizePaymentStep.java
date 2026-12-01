@@ -70,7 +70,15 @@ class AuthorizePaymentStep implements SagaStep {
 
   @Override
   public StepOutcome execute(Order order, boolean resumed) {
-    Tenders all = Tenders.of(tenders, order);
+    return execute(order, Tenders.of(tenders, order), resumed);
+  }
+
+  @Override
+  public StepOutcome execute(Order order, List<Payment> held, boolean resumed) {
+    return execute(order, Tenders.of(held, order), resumed);
+  }
+
+  private StepOutcome execute(Order order, Tenders all, boolean resumed) {
     Optional<Payment> unexpected =
         all.first(p -> p.state() != PaymentState.PENDING && p.state() != PaymentState.AUTHORIZED);
     if (unexpected.isPresent()) {

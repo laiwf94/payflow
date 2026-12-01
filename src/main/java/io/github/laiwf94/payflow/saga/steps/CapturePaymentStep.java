@@ -17,6 +17,7 @@ import io.github.laiwf94.payflow.saga.StepOutcome;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -81,13 +82,23 @@ class CapturePaymentStep implements SagaStep {
 
   @Override
   public StepOutcome execute(Order order, boolean resumed) {
+    return execute(order, () -> Tenders.of(tenders, order), resumed);
+  }
+
+  @Override
+  public StepOutcome execute(Order order, List<Payment> held, boolean resumed) {
+    return execute(order, () -> Tenders.of(held, order), resumed);
+  }
+
+  /** Waiting for the merchant needs no tenders, so they are only read when the step uses them. */
+  private StepOutcome execute(Order order, Supplier<Tenders> all, boolean resumed) {
     if (order.captureMode() == CaptureMode.MANUAL && !order.captureRequested()) {
       if (order.reauthorizationRequested() && order.reauthorizedAt() == null) {
-        return reauthorize.execute(order, resumed);
+        return reauthorize.execute(order, all.get(), resumed);
       }
       return awaitCapture(order);
     }
-    return capture(order, resumed);
+    return capture(all.get(), resumed);
   }
 
   /** What a manual order still waiting when its authorization lapses does: undo, and say why. */
@@ -109,8 +120,7 @@ class CapturePaymentStep implements SagaStep {
         "waiting for the merchant to capture", expires, authorizationExpired());
   }
 
-  private StepOutcome capture(Order order, boolean resumed) {
-    Tenders all = Tenders.of(tenders, order);
+  private StepOutcome capture(Tenders all, boolean resumed) {
     Optional<Payment> unexpected =
         all.first(p -> p.state() != PaymentState.AUTHORIZED && p.state() != PaymentState.CAPTURED);
     if (unexpected.isPresent()) {
