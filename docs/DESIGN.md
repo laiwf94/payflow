@@ -1682,6 +1682,43 @@ CHANGELOG.md lists what changed, under "Unreleased" until a tag names the versio
 release notes link to it. `PAYFLOW_IMAGE` points the compose stack at a published image, so
 `examples/demo.sh` and `examples/rolling-restart.py` run unchanged against a release.
 
+## Measuring
+
+A benchmark number is only useful next to the number it is compared with, so `bench/run.sh` is
+built to make two runs comparable:
+
+- **One process, warmed up.** One payflow process and one Postgres serve every run. A warm-up at
+  a low rate (thrown away) brings the JIT, the connection pools and the buffer cache to steady
+  state, and every run starts from empty tables.
+- **Repetitions, interleaved.** Five runs per rate by default, played as five rounds of every
+  rate rather than five of one rate then five of the next, so a neighbour's burst on a shared
+  machine lands on all rates a little instead of on one rate entirely.
+- **Median and spread.** Each metric is reported as the median of the runs and the spread,
+  (max - min) / median. `bench/compare.py` diffs two results per rate and metric and calls a
+  change better or worse only when the two ranges do not overlap; overlapping ranges are noise.
+- **Commits per order** come from `pg_stat_database.xact_commit`, read before the load and again
+  once the saga, the outbox relay and the timeline consumer have all gone quiet, so the consumer's
+  inbox commits count against the orders that caused them. Pollers commit even with nothing to
+  do; that rate is measured once after the warm-up and subtracted. Backends flush these counters
+  on a timer (at most every second while busy, ten seconds once idle), so each reading waits
+  `STATS_SETTLE` seconds first.
+- **Environment.** CPU, cores, memory, kernel, virtualization, the Java, Postgres, Redpanda,
+  Docker and k6 versions, the commit (and whether the build differs from it) and every setting
+  go into the result, and `compare.py` lists whatever differs between two results before the
+  table, since a comparison across machines measures the machines too.
+
+The baseline, [bench/results/baseline.json](../bench/results/baseline.json), was taken on a 4-vCPU
+cloud VM with Postgres, Redpanda, k6 and payflow on one host, at 50, 100, 200 and 400 orders/s.
+The service keeps up to about 200 orders/s and then queues: at 400/s it still completes 201/s and
+saga p99 grows to 30 s. Below the ceiling the runs agree within 0-12% on medians and p50s and
+within about 40% on p99s; at 200/s, right at the ceiling, they spread by up to 132%, because
+whether a run tips into queueing depends on the moment. That is why a single run, like the one
+the README used to show, cannot say whether a change helped.
+
+An order costs 13-16 commits net of idle polling: 15.8 at 50/s, 13.0 at 400/s. The count falls
+with load because the relay and the consumer pick up more events per poll when more are waiting.
+Week 6 aims to cut it by a third.
+
 ## Growing past one database
 
 The design already runs as several identical instances against one Postgres: workers and relays

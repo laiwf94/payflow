@@ -113,6 +113,13 @@ notes on GitHub link here.
   is captured only on request and extended at most once, between its authorization and its
   capture, that every refused capture request was refusable at that moment, that a cancel nobody
   asked for came from a hold timer, and that no timer is left once every order settles.
+- `bench/run.sh` repeats itself (#28): a thrown-away warm-up, five runs per rate interleaved
+  across rates, the machine, versions and settings captured with each result, and commits per
+  completed order from `pg_stat_database`, net of idle polling. `bench/summarize.py` reports the
+  median and spread per rate; `bench/compare.py` diffs two results and calls a change real only
+  when the ranges do not overlap. Both use the Python standard library and are tested in CI. The
+  baseline is `bench/results/baseline.json`: on a 4-vCPU VM the service keeps up to about
+  200 orders/s and an order costs 13-16 commits.
 - `bench/timers.sh` (#26): 10,000 payment-expiry timers due within one second, fired by several
   payflow processes against one Postgres, failing unless each fires exactly once and none early.
   Three instances drain them in 10-14 s (725-962 timers/s) on a 4-vCPU VM, where one commit per
@@ -261,6 +268,9 @@ notes on GitHub link here.
 
 ### Fixed
 
+- `bench/run.sh` emptied its tables with a `TRUNCATE` that Postgres refuses once `payments` and
+  `refunds` reference `orders` (#27), so it stopped after the warm-up; it now truncates every
+  table an order writes to (#28).
 - A line refund made after a failed one is priced at the units the failure freed. Before, the
   service counted the units refunds still held and took the ones after that count, so with one
   mug at 10.00 and one at 19.99, a failed refund of the first and a refund of the second that

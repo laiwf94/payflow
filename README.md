@@ -263,7 +263,8 @@ All of it runs against real Postgres and Redpanda through Testcontainers.
 
 ```console
 $ ./gradlew check          # format, Error Prone, 674 tests, 90% line coverage floor (currently 94%)
-$ ./bench/run.sh           # end-to-end benchmark
+$ ./bench/run.sh           # end-to-end benchmark: 5 runs per rate, median and spread
+$ ./bench/compare.py A B   # diff two benchmark results, flagging what is beyond the noise
 $ ./bench/timers.sh        # 10,000 timers due in one second, three instances
 ```
 
@@ -287,6 +288,25 @@ held only 668 orders/s at the same offered load, with saga latency turning into 
 queueing. Sampling `pg_stat_activity` at saturation shows the backends waiting on `WALWrite` and
 `WalSync`, the Postgres write-ahead log on Docker Desktop's virtual disk, and the service's
 connection pool full of requests waiting on those commits.
+
+Since week 6 `bench/run.sh` warms up, plays five runs of every rate (interleaved, so drift on a
+shared machine spreads over all of them), records the machine and versions it ran on, and counts
+commits per completed order from `pg_stat_database`. It reports the median and the spread of each
+metric; `bench/compare.py` diffs two such results and calls a change real only when the two
+builds' ranges do not overlap. The baseline in
+[bench/results/baseline.json](bench/results/baseline.json), on a 4-vCPU cloud VM with everything on
+one host:
+
+| Offered load | Completed | API p50 / p99 | Saga p50 / p99 | Commits per order |
+|---|---|---|---|---|
+| 50 orders/s | 50/s | 4.9 / 12.6 ms | 18.8 / 38.8 ms | 15.8 |
+| 100 orders/s | 100/s | 6.6 / 26.9 ms | 27.0 / 77.1 ms | 14.7 |
+| 200 orders/s | 197/s | 105 / 378 ms | 486 / 945 ms | 13.2 |
+| 400 orders/s | 201/s | 253 / 1,247 ms | 20.9 / 29.5 s | 13.0 |
+
+Medians of five runs; the spread at 200/s, right at the ceiling, is up to 132%, against 0-38%
+below or well above it. The commit count is net of what the pollers commit with nothing to do
+(53/s).
 
 `bench/timers.sh` on a 4-vCPU cloud VM, everything on one host: 10,000 order payment-expiry
 timers due within one second, fired by three payflow processes. Each run drained in 10.4-13.8 s
@@ -324,7 +344,8 @@ examples/demo.sh                  failure and split-tender scenarios against doc
 examples/rolling-restart.py       10,000 orders paged across two instances while both restart
 examples/holds.sh                 hold expiry across a kill, and re-authorization, against docker compose
 examples/holds.compose.yml        the short hold windows holds.sh runs with
-bench/                            k6 script, benchmark runner and timer drain benchmark
+bench/                            k6 script, benchmark runner, summary and compare tools, the
+                                  committed baseline and the timer drain benchmark
 ```
 
 ## License

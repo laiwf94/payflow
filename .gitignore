@@ -3,6 +3,7 @@ build/
 .idea/
 *.iml
 .DS_Store
-bench/results/
+bench/results/*
+!bench/results/baseline.json
 .jqwik-database
 __pycache__/
