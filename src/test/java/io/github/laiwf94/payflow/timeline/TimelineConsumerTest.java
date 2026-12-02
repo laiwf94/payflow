@@ -8,6 +8,7 @@ import static org.awaitility.Awaitility.await;
 import io.github.laiwf94.payflow.order.Order;
 import io.github.laiwf94.payflow.order.OrderTransitions;
 import io.github.laiwf94.payflow.order.Orders;
+import io.github.laiwf94.payflow.support.CommitCounter;
 import io.github.laiwf94.payflow.support.Containers;
 import io.github.laiwf94.payflow.support.Db;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -17,6 +18,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -27,8 +29,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.BatchListenerFailedException;
 import org.springframework.test.annotation.DirtiesContext;
 
 @SpringBootTest(
@@ -46,6 +52,15 @@ class TimelineConsumerTest {
   @Autowired OrderTransitions transitions;
   @Autowired JdbcClient jdbc;
   @Autowired MeterRegistry meters;
+  @Autowired CommitCounter commits;
+
+  @TestConfiguration
+  static class Counting {
+    @Bean
+    static CommitCounter commitCounter() {
+      return new CommitCounter();
+    }
+  }
 
   @BeforeEach
   void clean() {
@@ -110,6 +125,12 @@ class TimelineConsumerTest {
     send(order.toString(), event(UUID.randomUUID(), order, 0, "PENDING"), null);
     await().atMost(Duration.ofSeconds(20)).until(() -> timelineRows(order) == 1);
 
+    List<String> dead = deadLettered(order, 2);
+    assertThat(dead).hasSize(2).contains("not json at all");
+  }
+
+  /** Reads the dead-letter topic until {@code count} of the order's records are there. */
+  private static List<String> deadLettered(UUID order, int count) {
     Properties p = new Properties();
     p.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, Containers.REDPANDA.getBootstrapServers());
     p.put(ConsumerConfig.GROUP_ID_CONFIG, "dlt-" + UUID.randomUUID());
@@ -120,7 +141,7 @@ class TimelineConsumerTest {
     try (KafkaConsumer<String, String> c = new KafkaConsumer<>(p)) {
       c.subscribe(List.of(TOPIC + "-dlt"));
       long deadline = System.currentTimeMillis() + 20_000;
-      while (System.currentTimeMillis() < deadline && dead.size() < 2) {
+      while (System.currentTimeMillis() < deadline && dead.size() < count) {
         for (ConsumerRecord<String, String> r : c.poll(Duration.ofMillis(300))) {
           if (order.toString().equals(r.key())) {
             dead.add(r.value());
@@ -128,7 +149,119 @@ class TimelineConsumerTest {
         }
       }
     }
-    assertThat(dead).hasSize(2).contains("not json at all");
+    return dead;
+  }
+
+  private static ConsumerRecord<String, String> record(long offset, UUID order, String value) {
+    return new ConsumerRecord<>(TOPIC, 0, offset, order.toString(), value);
+  }
+
+  /** An event the parser accepts and Postgres refuses: text can't hold a NUL character. */
+  private static String refusedEvent(UUID eventId, UUID order, long seq) {
+    return event(eventId, order, seq, "PENDING")
+        .replace("\"merchant_id\":\"acme\"", "\"merchant_id\":\"ac\\u0000me\"");
+  }
+
+  private double duplicates() {
+    return meters.counter("payflow.inbox.duplicates", "consumer", "timeline").count();
+  }
+
+  @Test
+  void aBatchIsAppliedInOneCommitAndRepeatsAreSkipped() {
+    UUID order = UUID.randomUUID();
+    OrderEvent before = consumer.parse(event(UUID.randomUUID(), order, 0, "PENDING"));
+    assertThat(projection.apply(before)).isTrue();
+    assertThat(projection.apply(before)).as("a repeat on its own").isFalse();
+    OrderEvent reserved = consumer.parse(event(UUID.randomUUID(), order, 1, "INVENTORY_RESERVED"));
+    OrderEvent authorized =
+        consumer.parse(event(UUID.randomUUID(), order, 2, "PAYMENT_AUTHORIZED"));
+    double duplicatesBefore = duplicates();
+
+    CommitCounter.Recorded<Set<UUID>> applied =
+        commits.record(() -> projection.applyAll(List.of(reserved, before, authorized, reserved)));
+
+    assertThat(applied.value()).containsExactlyInAnyOrder(reserved.eventId(), authorized.eventId());
+    assertThat(applied.transactions()).as("one statement, one commit").hasSize(1);
+    assertThat(duplicates() - duplicatesBefore)
+        .as("one applied before the batch, one repeated within it")
+        .isEqualTo(2);
+    assertThat(projection.forOrder("acme", order))
+        .extracting(TimelineEntry::state)
+        .containsExactly("PENDING", "INVENTORY_RESERVED", "PAYMENT_AUTHORIZED");
+    assertThat(
+            jdbc.sql("SELECT count(*) FROM inbox WHERE event_id = ANY(:ids)")
+                .param(
+                    "ids", new UUID[] {before.eventId(), reserved.eventId(), authorized.eventId()})
+                .query(Integer.class)
+                .single())
+        .isEqualTo(3);
+    assertThat(projection.applyAll(List.of())).isEmpty();
+  }
+
+  @Test
+  void aMalformedRecordIsNamedOnceTheRecordsBeforeItAreApplied() {
+    UUID order = UUID.randomUUID();
+    UUID first = UUID.randomUUID();
+    List<ConsumerRecord<String, String>> batch =
+        List.of(
+            record(0, order, event(first, order, 0, "PENDING")),
+            record(1, order, "{\"event_id\":\"" + UUID.randomUUID() + "\"}"),
+            record(2, order, event(UUID.randomUUID(), order, 1, "INVENTORY_RESERVED")));
+
+    assertThatThrownBy(() -> consumer.onEvents(batch))
+        .isInstanceOfSatisfying(
+            BatchListenerFailedException.class, e -> assertThat(e.getIndex()).isEqualTo(1))
+        .hasCauseInstanceOf(MalformedEventException.class);
+    assertThat(projection.forOrder("acme", order))
+        .as("the record before it is applied; the one after waits for redelivery")
+        .extracting(TimelineEntry::seq)
+        .containsExactly(0L);
+  }
+
+  @Test
+  void aRecordTheDatabaseRefusesIsNamedAndTheRecordsBeforeItAreKept() {
+    UUID order = UUID.randomUUID();
+    UUID[] ids = {UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()};
+    List<ConsumerRecord<String, String>> batch =
+        List.of(
+            record(0, order, event(ids[0], order, 0, "PENDING")),
+            record(1, order, refusedEvent(ids[1], order, 1)),
+            record(2, order, event(ids[2], order, 2, "PAYMENT_AUTHORIZED")));
+
+    assertThatThrownBy(() -> consumer.onEvents(batch))
+        .isInstanceOfSatisfying(
+            BatchListenerFailedException.class, e -> assertThat(e.getIndex()).isEqualTo(1))
+        .hasCauseInstanceOf(DataAccessException.class);
+    assertThat(projection.forOrder("acme", order))
+        .extracting(TimelineEntry::seq)
+        .containsExactly(0L);
+    assertThat(
+            jdbc.sql("SELECT event_id FROM inbox WHERE event_id = ANY(:ids)")
+                .param("ids", ids)
+                .query(UUID.class)
+                .list())
+        .as("only the applied record left an inbox row")
+        .containsExactly(ids[0]);
+
+    // Redelivered from the record after the one that was dead-lettered.
+    consumer.onEvents(batch.subList(2, 3));
+    assertThat(projection.forOrder("acme", order))
+        .extracting(TimelineEntry::seq)
+        .containsExactly(0L, 2L);
+  }
+
+  @Test
+  void aRefusedRecordIsRetriedThenDeadLetteredAndTheRestOfItsBatchIsApplied() throws Exception {
+    UUID order = UUID.randomUUID();
+    UUID refused = UUID.randomUUID();
+    send(order.toString(), event(UUID.randomUUID(), order, 0, "PENDING"), null);
+    send(order.toString(), refusedEvent(refused, order, 1), null);
+    send(order.toString(), event(UUID.randomUUID(), order, 2, "INVENTORY_RESERVED"), null);
+    await().atMost(Duration.ofSeconds(30)).until(() -> timelineRows(order) == 2);
+    assertThat(projection.forOrder("acme", order))
+        .extracting(TimelineEntry::seq)
+        .containsExactly(0L, 2L);
+    assertThat(deadLettered(order, 1)).singleElement().asString().contains(refused.toString());
   }
 
   @Test

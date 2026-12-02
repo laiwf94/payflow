@@ -1147,12 +1147,24 @@ table, and a gauge shows the backlog and the age of its oldest event.
 ## The consumer side
 
 The order timeline (`GET /v1/orders/{id}/events`) is built by a Kafka consumer, as any downstream
-system would build its view. Each event is applied in one transaction that first inserts
-`(consumer, event_id)` into `inbox`; on a duplicate the insert conflicts and the event is
-skipped. Inbox rows are kept for 14 days, longer than the outbox keeps events, so no redelivery
-can outlive its inbox entry. A record that can't be parsed goes to the `payflow.order-events-dlt`
-topic straight away; other failures (the database being down) are retried five times, half a
-second apart, and then parked there rather than blocking the partition. The consumer's session
+system would build its view. It is a batch listener: each poll's records are applied together in
+one statement, and so one commit, however many events the poll returned. The statement inserts
+`(consumer, event_id)` into `inbox` for every event with `ON CONFLICT DO NOTHING ... RETURNING`,
+and a second data-modifying CTE inserts into `order_timeline` only the events whose inbox row
+came back. Both run in the statement's one snapshot, so an event already in the inbox, from an
+earlier batch or a concurrent redelivery, is skipped and counted on `payflow.inbox.duplicates`;
+an event repeated within the batch is applied once. Inbox rows are kept for 14 days, longer than
+the outbox keeps events, so no redelivery can outlive its inbox entry.
+
+Failures still land on single records. A record that can't be parsed stops the batch there: the
+records before it are applied, and the listener throws `BatchListenerFailedException` with its
+index. If the batch statement fails, the listener applies the events one at a time, keeping
+those that succeed, and names the first that fails the same way. The error handler then commits
+the offsets before the named record, sends an unparseable one to the `payflow.order-events-dlt`
+topic straight away, retries any other failure (the database being down) five times, half a
+second apart, before parking the record there, and delivers the rest of the batch again rather
+than blocking the partition. `TimelineConsumerTest` covers each case, including a record
+Postgres refuses (a NUL character in text) in the middle of a batch. The consumer's session
 timeout is 10 s, so partitions held by a dead instance come back quickly after a crash.
 
 ## Merchant webhooks
@@ -1739,8 +1751,9 @@ between requests. What would change with more volume:
 Commits come first. An order costs around a dozen of them (idempotency claim and response, saga
 transitions, inbox), and at the benchmark's saturation point Postgres waits on WAL writes. The
 saga already runs every step of a claim on one lease with one commit per step (see [Running
-steps](#running-steps)); applying several consumer events per transaction would cut more, and so
-would faster storage than a laptop's virtual disk.
+steps](#running-steps)), and the timeline consumer applies each polled batch of events in one
+statement (see [The consumer side](#the-consumer-side)); faster storage than a laptop's virtual
+disk would cut the cost of each remaining commit.
 
 `orders` is updated several times per order and `outbox` is insert-then-update, which makes them
 the hot tables. Partitioning `outbox` by day turns cleanup into dropping partitions instead of

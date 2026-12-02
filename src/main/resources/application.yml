@@ -53,7 +53,9 @@ spring:
         session.timeout.ms: 10000
         heartbeat.interval.ms: 3000
     listener:
-      ack-mode: record
+      # The timeline consumer takes a polled batch at a time; offsets are committed after each
+      # batch, or up to the record a failure names (see TimelineConsumer).
+      ack-mode: batch
 server:
   port: ${PAYFLOW_PORT:8080}
 payflow:

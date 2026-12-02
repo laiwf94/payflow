@@ -171,7 +171,8 @@ commit refuses any set of them that would return more than was captured, even wh
 Events leave through a transactional outbox
 ([Richardson](https://microservices.io/patterns/data/transactional-outbox.html)): each state
 change writes its event in the same transaction, and a relay publishes to Kafka in order per
-order, at least once. The consumer deduplicates through an inbox table.
+order, at least once. The consumer applies each polled batch of events in one statement and
+deduplicates through an inbox table.
 
 Idempotency keys follow Stripe's rules
 ([Leach, *Implementing Stripe-like Idempotency Keys in Postgres*](https://brandur.org/idempotency-keys)).

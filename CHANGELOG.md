@@ -253,6 +253,12 @@ notes on GitHub link here.
   capture, re-authorize and reverse no longer read them in a transaction of their own. A
   happy-path order costs the claim plus one commit per step: 5 instead of 7 with one tender, 7
   instead of 11 with two. `SagaCommitsTest` holds these counts.
+- The timeline consumer is a batch listener (#28). Each poll's events are applied in one
+  statement, and so one commit, instead of one transaction per event: the inbox insert uses
+  `ON CONFLICT DO NOTHING ... RETURNING` and only the new events reach the timeline. A record
+  that can't be parsed or that the database refuses is still retried or dead-lettered on its own,
+  after the records before it are applied. The listener commits offsets per batch
+  (`spring.kafka.listener.ack-mode: batch`).
 - Migrations V5-V8 add `merchant_reference` and replace the `(merchant_id, created_at DESC)`
   index with `(merchant_id, created_at, id)`. They build indexes `CONCURRENTLY` and validate the
   new CHECK separately, so they run while orders are being taken. Flyway's lock is now
