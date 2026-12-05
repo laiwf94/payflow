@@ -259,6 +259,21 @@ notes on GitHub link here.
   that can't be parsed or that the database refuses is still retried or dead-lettered on its own,
   after the records before it are applied. The listener commits offsets per batch
   (`spring.kafka.listener.ack-mode: batch`).
+- The outbox is partitioned by day of `created_at` (#28). Days past the seven-day retention are
+  detached and dropped once every event in them is published, instead of being deleted row by
+  row, and the relay's queries carry a lower bound on `created_at` so Postgres reads only the
+  days that can hold unpublished events. The relay keeps the partitions from yesterday to three
+  days ahead (`payflow.outbox.partitions-ahead`). Each change waits at most
+  `payflow.outbox.partition-lock-timeout` (200 ms) for its lock and otherwise tries again next
+  round, so writers never queue behind it for longer. An event dated on a day with no partition
+  goes to `outbox_default`, the only partition still cleaned by deleting rows. The outbox no
+  longer enforces `(order, seq)` and `event_id` as unique: a partitioned table can only enforce
+  keys that include `created_at`, and the order's version already gives each event its own `seq`.
+- Upgrading: V38 builds an index `CONCURRENTLY`, and V39 renames the existing outbox to
+  `outbox_legacy` and attaches it as the first partition, covering everything before tomorrow, so
+  no row is copied. The attach reads the table once under its exclusive lock, so writers wait
+  about a second per few million rows in the outbox. `outbox_legacy` is dropped like any other
+  day once it is past retention and published.
 - Migrations V5-V8 add `merchant_reference` and replace the `(merchant_id, created_at DESC)`
   index with `(merchant_id, created_at, id)`. They build indexes `CONCURRENTLY` and validate the
   new CHECK separately, so they run while orders are being taken. Flyway's lock is now

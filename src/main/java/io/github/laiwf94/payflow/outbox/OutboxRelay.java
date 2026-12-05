@@ -6,8 +6,11 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -17,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.SmartLifecycle;
@@ -39,6 +43,14 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>A {@link RelayListener} hears about each batch in the same transaction; that is how merchant
  * webhooks get their deliveries.
+ *
+ * <p>The outbox is partitioned by day of {@code created_at}. Every relay query is bounded below by
+ * a horizon, the start of the day before the oldest unpublished event (or before today), so
+ * Postgres reads only the partitions that can hold unpublished events, and not the days of
+ * published ones kept for retention. The day's margin covers an event whose transaction began
+ * before the horizon was taken and committed after it, and instances whose clocks differ. The
+ * horizon is recomputed with the backlog gauges; until then it is the epoch, which reads every
+ * partition.
  */
 public class OutboxRelay implements SmartLifecycle {
 
@@ -48,6 +60,41 @@ public class OutboxRelay implements SmartLifecycle {
   static final String HEADER_EVENT_TYPE = "event-type";
   public static final String HEADER_CORRELATION_ID = "correlation-id";
 
+  /** How often the relay creates and drops outbox partitions; the first round runs at start. */
+  static final Duration MAINTENANCE_INTERVAL = Duration.ofMinutes(10);
+
+  /** Locks the head of each order's queue; only heads are eligible. */
+  static final String HEADS_SQL =
+      """
+      SELECT o.aggregate_id FROM outbox o
+      WHERE o.published_at IS NULL AND o.created_at >= :horizon
+        AND NOT EXISTS (
+            SELECT 1 FROM outbox p
+            WHERE p.aggregate_id = o.aggregate_id
+              AND p.published_at IS NULL AND p.created_at >= :horizon
+              AND p.aggregate_seq < o.aggregate_seq)
+      ORDER BY o.id
+      LIMIT :limit
+      FOR UPDATE SKIP LOCKED
+      """;
+
+  /** Each locked order's whole backlog, in sequence. */
+  static final String BACKLOG_SQL =
+      """
+      SELECT id, event_id, aggregate_id, aggregate_seq, event_type, payload::text AS payload,
+             correlation_id, created_at
+      FROM outbox
+      WHERE published_at IS NULL AND created_at >= :horizon AND aggregate_id = ANY(:heads)
+      ORDER BY aggregate_id, aggregate_seq
+      """;
+
+  /** Marks a batch published; bounded by the batch's own oldest and newest events. */
+  static final String MARK_SQL =
+      """
+      UPDATE outbox SET published_at = :now
+      WHERE id = ANY(:ids) AND created_at >= :oldest AND created_at <= :newest
+      """;
+
   private record Row(
       long id,
       UUID eventId,
@@ -55,12 +102,14 @@ public class OutboxRelay implements SmartLifecycle {
       long seq,
       String type,
       String payload,
-      String correlationId) {}
+      String correlationId,
+      Instant createdAt) {}
 
   private final JdbcClient jdbc;
   private final TransactionTemplate tx;
   private final KafkaTemplate<String, String> kafka;
   private final OutboxProperties props;
+  private final OutboxPartitions partitions;
   private final OutboxSignal signal;
   private final Clock clock;
   private final CrashPoints crash;
@@ -68,16 +117,19 @@ public class OutboxRelay implements SmartLifecycle {
   private final Counter published;
   private final AtomicLong pending = new AtomicLong();
   private final AtomicLong oldestAgeSeconds = new AtomicLong();
+  private volatile Instant horizon = Instant.EPOCH;
   private volatile boolean running;
   private Thread thread;
   private Instant lastCleanup = Instant.EPOCH;
   private Instant lastBacklog = Instant.EPOCH;
+  private Instant lastMaintenance = Instant.EPOCH;
 
   public OutboxRelay(
       JdbcClient jdbc,
       TransactionTemplate tx,
       KafkaTemplate<String, String> kafka,
       OutboxProperties props,
+      OutboxPartitions partitions,
       OutboxSignal signal,
       Clock clock,
       CrashPoints crash,
@@ -87,6 +139,7 @@ public class OutboxRelay implements SmartLifecycle {
     this.tx = tx;
     this.kafka = kafka;
     this.props = props;
+    this.partitions = partitions;
     this.signal = signal;
     this.clock = clock;
     this.crash = crash;
@@ -109,20 +162,10 @@ public class OutboxRelay implements SmartLifecycle {
   }
 
   private int publishBatch() {
+    OffsetDateTime from = horizon.atOffset(ZoneOffset.UTC);
     List<UUID> heads =
-        jdbc.sql(
-                """
-                SELECT o.aggregate_id FROM outbox o
-                WHERE o.published_at IS NULL
-                  AND NOT EXISTS (
-                      SELECT 1 FROM outbox p
-                      WHERE p.aggregate_id = o.aggregate_id
-                        AND p.published_at IS NULL
-                        AND p.aggregate_seq < o.aggregate_seq)
-                ORDER BY o.id
-                LIMIT :limit
-                FOR UPDATE SKIP LOCKED
-                """)
+        jdbc.sql(HEADS_SQL)
+            .param("horizon", from)
             .param("limit", props.batchSize())
             .query(UUID.class)
             .list();
@@ -130,14 +173,8 @@ public class OutboxRelay implements SmartLifecycle {
       return 0;
     }
     List<Row> rows =
-        jdbc.sql(
-                """
-                SELECT id, event_id, aggregate_id, aggregate_seq, event_type, payload::text AS payload,
-                       correlation_id
-                FROM outbox
-                WHERE published_at IS NULL AND aggregate_id = ANY(:heads)
-                ORDER BY aggregate_id, aggregate_seq
-                """)
+        jdbc.sql(BACKLOG_SQL)
+            .param("horizon", from)
             .param("heads", heads.toArray(UUID[]::new))
             .query(
                 (rs, i) ->
@@ -148,7 +185,8 @@ public class OutboxRelay implements SmartLifecycle {
                         rs.getLong("aggregate_seq"),
                         rs.getString("event_type"),
                         rs.getString("payload"),
-                        rs.getString("correlation_id")))
+                        rs.getString("correlation_id"),
+                        rs.getObject("created_at", OffsetDateTime.class).toInstant()))
             .list();
     List<CompletableFuture<?>> sends = new ArrayList<>(rows.size());
     for (Row r : rows) {
@@ -171,16 +209,20 @@ public class OutboxRelay implements SmartLifecycle {
     crash.at("relay:sent");
     Instant now = clock.instant();
     List<Long> ids = rows.stream().map(Row::id).toList();
-    jdbc.sql("UPDATE outbox SET published_at = :now WHERE id = ANY(:ids)")
+    Instant oldest = rows.stream().map(Row::createdAt).min(Instant::compareTo).orElseThrow();
+    Instant newest = rows.stream().map(Row::createdAt).max(Instant::compareTo).orElseThrow();
+    jdbc.sql(MARK_SQL)
         .param("now", now.atOffset(ZoneOffset.UTC))
         .param("ids", ids.toArray(Long[]::new))
+        .param("oldest", oldest.atOffset(ZoneOffset.UTC))
+        .param("newest", newest.atOffset(ZoneOffset.UTC))
         .update();
-    listener.relayed(ids, now);
+    listener.relayed(ids, oldest, now);
     published.increment(rows.size());
     return rows.size();
   }
 
-  /** Recomputes the backlog gauges. */
+  /** Recomputes the backlog gauges and the horizon below which the relay doesn't look. */
   public void refreshBacklog() {
     Instant now = clock.instant();
     jdbc.sql(
@@ -191,19 +233,39 @@ public class OutboxRelay implements SmartLifecycle {
             rs -> {
               rs.next();
               pending.set(rs.getLong(1));
-              java.time.OffsetDateTime oldest = rs.getObject(2, java.time.OffsetDateTime.class);
+              OffsetDateTime oldest = rs.getObject(2, OffsetDateTime.class);
               oldestAgeSeconds.set(
                   oldest == null ? 0 : Math.max(0, now.getEpochSecond() - oldest.toEpochSecond()));
+              horizon = horizon(oldest == null ? null : oldest.toInstant(), now);
               return Boolean.TRUE;
             });
   }
 
-  /** Deletes published events older than the retention, a bounded batch at a time. */
+  /**
+   * The start of the day before {@code oldestUnpublished}, or before {@code now} when nothing is
+   * waiting or the oldest event is dated later than now.
+   */
+  static Instant horizon(@Nullable Instant oldestUnpublished, Instant now) {
+    Instant base =
+        oldestUnpublished == null || oldestUnpublished.isAfter(now) ? now : oldestUnpublished;
+    return base.truncatedTo(ChronoUnit.DAYS).minus(1, ChronoUnit.DAYS);
+  }
+
+  /** The current horizon; see the class comment. */
+  Instant horizon() {
+    return horizon;
+  }
+
+  /**
+   * Deletes published events older than the retention from the default partition, a bounded batch
+   * at a time. Dated partitions aren't touched: they are dropped whole by {@link OutboxPartitions}.
+   */
   public int cleanup() {
     return jdbc.sql(
             """
-            DELETE FROM outbox WHERE id IN (
-                SELECT id FROM outbox WHERE published_at < :cutoff LIMIT 10000)
+            DELETE FROM outbox_default WHERE id IN (
+                SELECT id FROM outbox_default WHERE published_at < :cutoff
+                ORDER BY published_at LIMIT 10000)
             """)
         .param("cutoff", clock.instant().minus(props.retention()).atOffset(ZoneOffset.UTC))
         .update();
@@ -221,6 +283,10 @@ public class OutboxRelay implements SmartLifecycle {
         if (now.isAfter(lastCleanup.plusSeconds(60))) {
           lastCleanup = now;
           cleanup();
+        }
+        if (now.isAfter(lastMaintenance.plus(MAINTENANCE_INTERVAL))) {
+          lastMaintenance = now;
+          partitions.maintain();
         }
         if (n == 0) {
           signal.await(props.pollInterval());

@@ -260,7 +260,7 @@ class WebhookDispatcherTest {
 
   /** Writes events and creates their deliveries, as a relay batch would. */
   private void relayed(Long... ids) {
-    tx.executeWithoutResult(s -> deliveries.enqueue(List.of(ids), clock.instant()));
+    tx.executeWithoutResult(s -> deliveries.enqueue(List.of(ids), Instant.EPOCH, clock.instant()));
   }
 
   private String state(UUID delivery) {
@@ -389,7 +389,7 @@ class WebhookDispatcherTest {
 
     // An event handed over again, as after a relay commit that failed, is not delivered twice.
     List<Long> ids = jdbc.sql("SELECT id FROM outbox").query(Long.class).list();
-    Integer again = tx.execute(s -> deliveries.enqueue(ids, clock.instant()));
+    Integer again = tx.execute(s -> deliveries.enqueue(ids, Instant.EPOCH, clock.instant()));
     assertThat(again).isZero();
     assertThat(jdbc.sql("SELECT count(*) FROM webhook_deliveries").query(Integer.class).single())
         .isEqualTo(4);

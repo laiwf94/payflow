@@ -12,13 +12,15 @@ import java.util.List;
 public interface RelayListener {
 
   /** Listens to nothing. */
-  RelayListener NONE = (ids, at) -> {};
+  RelayListener NONE = (ids, oldest, at) -> {};
 
   /**
    * Hands on a batch that was just published.
    *
    * @param outboxIds the outbox rows just published, still in the table
+   * @param oldest the earliest {@code created_at} among them, so a lookup by id can skip the outbox
+   *     partitions of earlier days
    * @param at when they were marked published
    */
-  void relayed(List<Long> outboxIds, Instant at);
+  void relayed(List<Long> outboxIds, Instant oldest, Instant at);
 }

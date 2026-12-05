@@ -23,11 +23,18 @@ public class OutboxConfig {
   }
 
   @Bean
+  OutboxPartitions outboxPartitions(
+      JdbcClient jdbc, TransactionTemplate tx, OutboxProperties props) {
+    return new OutboxPartitions(jdbc, tx, props);
+  }
+
+  @Bean
   OutboxRelay outboxRelay(
       JdbcClient jdbc,
       TransactionTemplate tx,
       KafkaTemplate<String, String> kafka,
       OutboxProperties props,
+      OutboxPartitions partitions,
       OutboxSignal signal,
       Clock clock,
       ObjectProvider<CrashPoints> crash,
@@ -38,6 +45,7 @@ public class OutboxConfig {
         tx,
         kafka,
         props,
+        partitions,
         signal,
         clock,
         crash.getIfAvailable(() -> CrashPoints.NONE),

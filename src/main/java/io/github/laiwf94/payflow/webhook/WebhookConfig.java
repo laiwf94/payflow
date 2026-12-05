@@ -65,8 +65,8 @@ public class WebhookConfig {
    */
   @Bean
   RelayListener webhookFanout(WebhookDeliveryRepository deliveries, WebhookDispatcher dispatcher) {
-    return (ids, at) -> {
-      if (deliveries.enqueue(ids, at) > 0) {
+    return (ids, oldest, at) -> {
+      if (deliveries.enqueue(ids, oldest, at) > 0) {
         TransactionSynchronizationManager.registerSynchronization(
             new TransactionSynchronization() {
               @Override

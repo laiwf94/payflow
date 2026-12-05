@@ -621,8 +621,8 @@ refund event carries the order's usual fields (its state at that moment, with no
 transaction by the order's `order.partially_refunded` or `order.refunded`, so a consumer always
 sees the refund before the change it caused.
 
-An event's sequence number is the order's `version`, and the outbox holds `(order, seq)` unique,
-so a refund event needs a version of its own: `OrderRepository.touch` adds one (and moves
+An event's sequence number is the order's `version`, and each version is written once, so
+`(order, seq)` is unique, and a refund event needs a version of its own: `OrderRepository.touch` adds one (and moves
 `updated_at`) without changing anything else. That costs nothing in locking. Starting a refund
 already holds the order's row lock, and settling one takes it for the commit-time money check
 anyway, and a version-only update doesn't fire `orders_within_refunds`, whose `WHEN` looks only at
@@ -1138,11 +1138,61 @@ relays run side by side without reordering anything. `OutboxRelayTest` runs thre
 The trade-off is that the head rows stay locked while Kafka acknowledges, bounded by a 10 s send
 timeout and a 100-order batch. Only outbox rows are locked; order rows and requests are not
 affected. If the send or the commit fails, the rows stay unpublished and go out again, so
-delivery is at least once: duplicates are possible, gaps are not. Published rows are deleted
-after seven days.
+delivery is at least once: duplicates are possible, gaps are not.
 
 When Kafka is down, orders keep flowing: readiness depends on Postgres only, events wait in the
-table, and a gauge shows the backlog and the age of its oldest event.
+table, and a gauge shows the backlog and the age of its oldest event. A day
+that still holds unpublished events is not dropped, however old it is.
+
+### Daily partitions
+
+The outbox is partitioned by day of `created_at` (UTC), and published events leave when their day
+is dropped rather than row by row: a day goes once its end is seven days old and none of its
+events is still unpublished. `OutboxPartitions` does this from the relay every ten minutes. It
+keeps partitions from yesterday to three days ahead, and an advisory lock stops two instances
+doing it at once.
+
+A day is created as a plain table and then attached. `ATTACH PARTITION` takes `SHARE UPDATE
+EXCLUSIVE` on the outbox, which doesn't conflict with writers or the relay. `CREATE TABLE ...
+PARTITION OF` would take `ACCESS EXCLUSIVE`. A day is dropped by detaching it, then dropping
+the detached table. The detach takes `ACCESS EXCLUSIVE` on the outbox, but only for a catalog
+change. `DETACH CONCURRENTLY` would avoid that lock, but Postgres refuses it while a default
+partition exists. The risk with an exclusive lock is the wait for it, not the holding: a request
+queued behind a long transaction queues every writer behind itself. So each change sets
+`lock_timeout` (200 ms), gives up when it runs out, and tries again next round. The detach
+checks for unpublished events again under its lock, so an event written to that day in the
+meantime can't be dropped.
+
+Days follow the database's clock, not each instance's, so an instance with a wrong clock (or a
+test with a fake one) can't create or drop the wrong days. An event whose `created_at` falls on a
+day with no partition goes to `outbox_default`, so a write never fails for want of a partition.
+That partition is the only one cleaned by deleting rows. A day the default partition already
+holds events for isn't created, and its events stay in the default partition until cleanup.
+
+Every relay query has a lower bound, `created_at >= :horizon`. The horizon is the start of the
+day before the oldest unpublished event, or before today when nothing is waiting, recomputed
+every five seconds with the backlog gauges. Postgres then plans the head query and the backlog
+read over yesterday, today, the days ahead and the default partition, not the week of published
+days kept for retention. Marking a batch published is bounded by the batch's own oldest and
+newest `created_at`, which usually means one day. The day of margin covers a transaction that
+took its time before the horizon was computed but committed after, and instances whose clocks
+differ. `OutboxPartitionsTest` runs `EXPLAIN` on the relay's own SQL, with a custom plan and with
+a generic one, and checks which partitions it reads. The query that computes the horizon is the
+one that reads every partition, through the partial index of unpublished rows, which is empty
+for a published day.
+
+A partitioned table can only enforce a unique key that includes `created_at`, so the outbox
+enforces `(id, created_at)` and nothing else. `(order, seq)` is unique because each order
+version is written once, under the order's row lock. `event_id` is a random UUID.
+
+V39 moved an existing outbox over without copying it. The old table is renamed `outbox_legacy`
+and attached as the first partition, from `MINVALUE` to tomorrow. Its new primary key is the
+`(id, created_at)` index that V38 built `CONCURRENTLY`, and its partial indexes match the new
+table's, so they are attached rather than built. The attach still reads the table once, under
+the exclusive lock the rename takes, to check that every row is in range. `outbox_legacy` takes
+today's events until midnight and is then dropped like any other day.
+`OutboxPartitionMigrationTest` runs V38 and V39 on an outbox that an older release left with
+events in it.
 
 ## The consumer side
 
@@ -1574,6 +1624,7 @@ response without the other fails the build.
 | Dependency connect / read timeout | 500 ms / 2 s | `payflow.dependencies.*` |
 | Routing rules / rule id | 100 / 1-64 of `a-z 0-9 _ -`, starting with a letter | `Router.MAX_RULES`, `payments_routing_rule_format` |
 | Outbox batch / send timeout / retention | 100 orders / 10 s / 7 days | `payflow.outbox.*` |
+| Outbox partitions ahead / lock wait | 3 days / 200 ms | `payflow.outbox.partitions-ahead`, `partition-lock-timeout` |
 | Inbox retention | 14 days | `TimelineProjection.INBOX_RETENTION` |
 | Events returned per timeline | 1,000 | `TimelineProjection.forOrder` |
 | Refunds shown on an order | the 10 newest, with `has_more` | `RefundSummary.RECENT` |
@@ -1756,8 +1807,8 @@ statement (see [The consumer side](#the-consumer-side)); faster storage than a l
 disk would cut the cost of each remaining commit.
 
 `orders` is updated several times per order and `outbox` is insert-then-update, which makes them
-the hot tables. Partitioning `outbox` by day turns cleanup into dropping partitions instead of
-deletes.
+the hot tables. `outbox` is partitioned by day (see [Daily partitions](#daily-partitions)), so
+cleanup drops a day instead of deleting rows, and the relay reads only recent days.
 
 One relay per instance with head-of-queue locking scales with the number of distinct orders in
 flight. Logical decoding (reading the WAL with Debezium or a native subscriber) would remove the

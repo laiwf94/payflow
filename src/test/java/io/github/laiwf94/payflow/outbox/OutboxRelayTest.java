@@ -84,7 +84,9 @@ class OutboxRelayTest {
         Duration.ofMillis(10),
         7,
         Duration.ofSeconds(10),
-        Duration.ofDays(7));
+        Duration.ofDays(7),
+        3,
+        Duration.ofMillis(200));
   }
 
   private OutboxRelay relay(CrashPoints crash) {
@@ -93,6 +95,7 @@ class OutboxRelayTest {
         tx,
         kafka,
         props(),
+        new OutboxPartitions(jdbc, tx, props()),
         signal,
         clock,
         crash,
@@ -266,7 +269,10 @@ class OutboxRelayTest {
                 Duration.ofMillis(10),
                 10,
                 Duration.ofSeconds(1),
-                Duration.ofDays(1)),
+                Duration.ofDays(1),
+                3,
+                Duration.ofMillis(200)),
+            new OutboxPartitions(jdbc, tx, props()),
             signal,
             clock,
             CrashPoints.NONE,
@@ -329,7 +335,12 @@ class OutboxRelayTest {
   }
 
   @Test
-  void cleanupDeletesOnlyOldPublishedEvents() {
+  void cleanupDeletesOnlyOldPublishedEventsFromTheDefaultPartition() {
+    // Today's events are in today's partition, which is dropped whole, never deleted from.
+    eventsFor(2);
+    relay(CrashPoints.NONE).relayOnce();
+    // A thousand days on, no partition exists: these go to the default partition.
+    clock.advance(Duration.ofDays(1000));
     eventsFor(2);
     relay(CrashPoints.NONE).relayOnce();
     eventsFor(1);
@@ -338,6 +349,36 @@ class OutboxRelayTest {
     clock.advance(Duration.ofDays(8));
     assertThat(r.cleanup()).isEqualTo(2);
     assertThat(unpublished()).isEqualTo(1);
+    assertThat(
+            jdbc.sql("SELECT count(*) FROM outbox WHERE published_at IS NOT NULL")
+                .query(Integer.class)
+                .single())
+        .isEqualTo(2);
+    assertThat(jdbc.sql("SELECT count(*) FROM outbox_default").query(Integer.class).single())
+        .isEqualTo(1);
+  }
+
+  @Test
+  void theHorizonIsTheDayBeforeTheOldestUnpublishedEvent() {
+    Instant now = Instant.parse("2041-03-10T15:00:00Z");
+    assertThat(OutboxRelay.horizon(null, now)).isEqualTo(Instant.parse("2041-03-09T00:00:00Z"));
+    assertThat(OutboxRelay.horizon(Instant.parse("2041-03-02T23:59:59Z"), now))
+        .isEqualTo(Instant.parse("2041-03-01T00:00:00Z"));
+    // An event dated after now (another instance's clock runs ahead) doesn't move it past now.
+    assertThat(OutboxRelay.horizon(Instant.parse("2041-03-12T00:00:00Z"), now))
+        .isEqualTo(Instant.parse("2041-03-09T00:00:00Z"));
+
+    OutboxRelay r = relay(CrashPoints.NONE);
+    assertThat(r.horizon()).isEqualTo(Instant.EPOCH);
+    Instant first = clock.instant();
+    eventsFor(2);
+    clock.advance(Duration.ofDays(3));
+    r.refreshBacklog();
+    assertThat(r.horizon()).isEqualTo(OutboxRelay.horizon(first, clock.instant()));
+    // The backlog published, the horizon moves up to the day before today.
+    assertThat(r.relayOnce()).isEqualTo(2);
+    r.refreshBacklog();
+    assertThat(r.horizon()).isEqualTo(OutboxRelay.horizon(null, clock.instant()));
   }
 
   @Test
@@ -364,7 +405,16 @@ class OutboxRelayTest {
     var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
     OutboxRelay r =
         new OutboxRelay(
-            jdbc, tx, kafka, props(), signal, clock, CrashPoints.NONE, RelayListener.NONE, meters);
+            jdbc,
+            tx,
+            kafka,
+            props(),
+            new OutboxPartitions(jdbc, tx, props()),
+            signal,
+            clock,
+            CrashPoints.NONE,
+            RelayListener.NONE,
+            meters);
     eventsFor(3);
     clock.advance(Duration.ofSeconds(42));
     r.refreshBacklog();
@@ -381,7 +431,44 @@ class OutboxRelayTest {
     assertThatThrownBy(
             () ->
                 new OutboxProperties(
-                    true, "t", 1, (short) 1, Duration.ZERO, 0, Duration.ZERO, Duration.ZERO))
+                    true,
+                    "t",
+                    1,
+                    (short) 1,
+                    Duration.ZERO,
+                    0,
+                    Duration.ZERO,
+                    Duration.ZERO,
+                    3,
+                    Duration.ofMillis(200)))
         .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(
+            () ->
+                new OutboxProperties(
+                    true,
+                    "t",
+                    1,
+                    (short) 1,
+                    Duration.ZERO,
+                    1,
+                    Duration.ZERO,
+                    Duration.ZERO,
+                    0,
+                    Duration.ofMillis(200)))
+        .hasMessageContaining("ahead");
+    assertThatThrownBy(
+            () ->
+                new OutboxProperties(
+                    true,
+                    "t",
+                    1,
+                    (short) 1,
+                    Duration.ZERO,
+                    1,
+                    Duration.ZERO,
+                    Duration.ZERO,
+                    3,
+                    Duration.ZERO))
+        .hasMessageContaining("lock timeout");
   }
 }

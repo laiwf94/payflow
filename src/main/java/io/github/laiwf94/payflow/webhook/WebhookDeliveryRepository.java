@@ -130,10 +130,12 @@ public class WebhookDeliveryRepository {
   /**
    * Creates a pending delivery, due now, of each of these outbox events to each enabled endpoint of
    * the event's merchant whose filter takes its type. An event already delivered to an endpoint is
-   * skipped, so an event relayed twice is delivered once. Returns the number created.
+   * skipped, so an event relayed twice is delivered once. None of the events is older than {@code
+   * oldest}, which lets Postgres skip the outbox partitions of earlier days. Returns the number
+   * created.
    */
   @Transactional
-  public int enqueue(Collection<Long> outboxIds, Instant now) {
+  public int enqueue(Collection<Long> outboxIds, Instant oldest, Instant now) {
     if (outboxIds.isEmpty()) {
       return 0;
     }
@@ -148,11 +150,12 @@ public class WebhookDeliveryRepository {
               ON e.merchant_id = o.payload->>'merchant_id'
              AND e.deleted_at IS NULL AND e.state = 'ENABLED'
              AND ('*' = ANY (e.enabled_events) OR o.event_type = ANY (e.enabled_events))
-            WHERE o.id = ANY (:ids)
+            WHERE o.id = ANY (:ids) AND o.created_at >= :oldest
             ORDER BY o.aggregate_id, o.aggregate_seq, e.id
             ON CONFLICT (endpoint_id, event_id) DO NOTHING
             """)
         .param("ids", outboxIds.toArray(Long[]::new))
+        .param("oldest", ts(oldest))
         .param("now", ts(now))
         .update();
   }

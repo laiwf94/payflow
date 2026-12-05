@@ -139,7 +139,7 @@ class WebhookDeliveryLogTest {
             .param("at", at.atOffset(ZoneOffset.UTC))
             .query(Long.class)
             .single();
-    tx.executeWithoutResult(s -> deliveries.enqueue(List.of(id), at));
+    tx.executeWithoutResult(s -> deliveries.enqueue(List.of(id), at, at));
     return eventId;
   }
 
