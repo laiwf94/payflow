@@ -7,6 +7,7 @@ import io.github.laiwf94.payflow.payment.Payment;
 import io.github.laiwf94.payflow.payment.PaymentRepository;
 import io.github.laiwf94.payflow.routing.Router;
 import io.github.laiwf94.payflow.routing.RoutingDecision;
+import io.github.laiwf94.payflow.saga.CrashPoints;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -145,10 +146,21 @@ public class OrderTransitions {
    */
   @Transactional
   public List<Claimed> claimDue(Instant now, Duration lease, int limit) {
+    return claimDue(now, lease, limit, CrashPoints.NONE);
+  }
+
+  /**
+   * {@link #claimDue(Instant, Duration, int)} with a crash point, {@code claiming}, between taking
+   * the leases and reading the tenders: inside the transaction, so a process that dies there has
+   * leased nothing.
+   */
+  @Transactional
+  public List<Claimed> claimDue(Instant now, Duration lease, int limit, CrashPoints crash) {
     List<Claim> claims = repo.claimDue(now, lease, limit);
     if (claims.isEmpty()) {
       return List.of();
     }
+    crash.at("claiming");
     Map<UUID, List<Payment>> tenders =
         payments.forOrders(claims.stream().map(c -> c.order().id()).toList());
     return claims.stream()
@@ -173,6 +185,23 @@ public class OrderTransitions {
   @Transactional
   public Optional<Order> apply(
       Order before, UUID leaseToken, StateChange change, List<Payment> tenders, Instant now) {
+    return apply(before, leaseToken, change, tenders, now, CrashPoints.NONE);
+  }
+
+  /**
+   * {@link #apply(Order, UUID, StateChange, List, Instant)} with a crash point, {@code
+   * writing:<state before>}, after every write of the transition and before it commits: the order's
+   * fenced update with its lease extension, its tenders, its event and its timers. A process that
+   * dies there leaves none of them, and still holds the lease it had before the write.
+   */
+  @Transactional
+  public Optional<Order> apply(
+      Order before,
+      UUID leaseToken,
+      StateChange change,
+      List<Payment> tenders,
+      Instant now,
+      CrashPoints crash) {
     boolean moves = change.state() != before.state();
     if (moves) {
       holds.beforeMove(before, change.state());
@@ -197,6 +226,7 @@ public class OrderTransitions {
     } else if (before.reauthorizedAt() == null && after.get().reauthorizedAt() != null) {
       outbox.write(PAYMENT_REAUTHORIZED, after.get(), null, now);
     }
+    crash.at("writing:" + before.state());
     return after;
   }
 

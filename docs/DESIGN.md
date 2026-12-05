@@ -736,6 +736,31 @@ what already happened before doing anything (see
 [When nobody knows what happened](#when-nobody-knows-what-happened)). The lease must be longer
 than the slowest single step, which is bounded by the dependency timeouts.
 
+Merging commits (the claim reads the tenders, a step's write extends the lease, and the next step
+runs inside the same claim with the tenders the worker kept) adds places to die that a
+transaction-per-read design didn't have. Each has a named crash point, and `MergedPathCrashTest`
+kills the worker at every one an order passes, one point and one occurrence at a time, for an
+order with one tender, two tenders, and two where the second declines, with the provider honouring
+idempotency keys and ignoring them (132 cases):
+
+- `claiming`, inside the claim, between taking the leases and reading the tenders. The claim
+  rolls back, so the order is unleased and the next worker takes it at once.
+- `claimed`, after the claim committed and before the first step. The lease is held; the next
+  worker waits for it to run out and resumes.
+- `writing:<state>`, inside a step's transition, after the order's fenced update with its lease
+  extension, its tenders, its event and its timers, before the commit. None of them is left: the
+  order is still in the state it was leaving, its last event is that state's, and the lease it
+  holds is the dead worker's old one.
+- `committed:<state>`, after the transition committed, where the worker would have gone straight
+  on to the next step with the tenders it kept. The next worker reads them back from the database.
+
+The steps' own `before:` and `after:` points are crashed too. Every case must end exactly as the
+uncrashed run did: the same final state and failure, the same events in the same order, the same
+tenders, the same money at the provider, the same stock held and at most one shipment, with no
+timer left. Telling the step it resumed is what keeps the second worker from charging twice when
+the provider ignores keys: with that flag dropped, 14 of the cases authorize or capture a second
+time.
+
 ### Stopping cleanly
 
 A deploy shouldn't cost every in-flight order a lease's wait, so `SIGTERM` stops the worker

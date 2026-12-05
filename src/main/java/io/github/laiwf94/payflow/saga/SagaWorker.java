@@ -114,9 +114,17 @@ public class SagaWorker implements SmartLifecycle {
     }
   }
 
-  /** Claims one batch and processes it on the calling thread. Returns the number claimed. */
+  /**
+   * Claims one batch and processes it on the calling thread. Returns the number claimed. A
+   * non-empty claim passes the crash point {@code claimed} once it has committed, before its first
+   * step.
+   */
   public int runOnce() {
-    List<Claimed> claims = transitions.claimDue(clock.instant(), props.lease(), props.batchSize());
+    List<Claimed> claims =
+        transitions.claimDue(clock.instant(), props.lease(), props.batchSize(), crash);
+    if (!claims.isEmpty()) {
+      crash.at("claimed");
+    }
     claims.forEach(this::process);
     return claims.size();
   }
@@ -226,7 +234,7 @@ public class SagaWorker implements SmartLifecycle {
             .nextAttemptAt(now)
             .keepLeaseUntil(now.plus(props.lease()));
     record(b, p.fields());
-    Optional<Order> updated = transitions.apply(order, token, b.build(), p.tenders(), now);
+    Optional<Order> updated = transitions.apply(order, token, b.build(), p.tenders(), now, crash);
     if (updated.isEmpty()) {
       log.warn("lost the lease on order in {}; another worker has it", state);
       return null;
@@ -260,7 +268,7 @@ public class SagaWorker implements SmartLifecycle {
     if (a.fields().reauthorizedAt() != null) {
       wait.reauthorizedAt(a.fields().reauthorizedAt());
     }
-    Optional<Order> parked = transitions.apply(order, token, wait.build(), a.tenders(), now);
+    Optional<Order> parked = transitions.apply(order, token, wait.build(), a.tenders(), now, crash);
     if (parked.isPresent()) {
       log.info("{} waits until {}: {}", state, a.until(), a.reason());
       meters.counter("payflow.saga.waits", "state", state.name()).increment();
@@ -301,7 +309,9 @@ public class SagaWorker implements SmartLifecycle {
         order,
         token,
         StateChange.to(state).attempt(next).nextAttemptAt(now.plus(delay)).build(),
-        now);
+        List.of(),
+        now,
+        crash);
     crash.at("committed:" + state);
     return null;
   }
@@ -331,7 +341,7 @@ public class SagaWorker implements SmartLifecycle {
     if (failureCode != null) {
       b.failure(failureCode, failureMessage);
     }
-    Optional<Order> updated = transitions.apply(order, token, b.build(), tenders, now);
+    Optional<Order> updated = transitions.apply(order, token, b.build(), tenders, now, crash);
     if (updated.isEmpty()) {
       log.warn("lost the lease on order in {}; another worker has it", order.state());
       return null;
@@ -388,7 +398,9 @@ public class SagaWorker implements SmartLifecycle {
       try {
         int free = Math.min(permits.availablePermits(), props.batchSize());
         List<Claimed> claims =
-            free == 0 ? List.of() : transitions.claimDue(clock.instant(), props.lease(), free);
+            free == 0
+                ? List.of()
+                : transitions.claimDue(clock.instant(), props.lease(), free, crash);
         // A claim that lands after stop() began is handed straight back by process().
         claims.forEach(this::submit);
         if (claims.size() < free || free == 0) {

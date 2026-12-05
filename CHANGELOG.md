@@ -252,7 +252,11 @@ notes on GitHub link here.
   its own transaction, and the worker keeps them current from its own fenced writes, so authorize,
   capture, re-authorize and reverse no longer read them in a transaction of their own. A
   happy-path order costs the claim plus one commit per step: 5 instead of 7 with one tender, 7
-  instead of 11 with two. `SagaCommitsTest` holds these counts.
+  instead of 11 with two. `SagaCommitsTest` holds these counts. The merged paths have crash
+  points of their own: inside the claim between leasing and reading the tenders, after the claim
+  commits, and inside each step's transition before it commits. `MergedPathCrashTest` crashes
+  the worker at every point an order passes, with the provider's key handling on and off, and
+  each order ends exactly as an uncrashed one does.
 - The timeline consumer is a batch listener (#28). Each poll's events are applied in one
   statement, and so one commit, instead of one transaction per event: the inbox insert uses
   `ON CONFLICT DO NOTHING ... RETURNING` and only the new events reach the timeline. A record
