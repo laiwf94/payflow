@@ -275,8 +275,8 @@ $ ./bench/timers.sh        # 10,000 timers due in one second, three instances
 `bench/run.sh` on an Apple M4 Max: payflow runs natively with the in-process providers (no added
 latency), Postgres and Redpanda run in Docker Desktop, k6 creates orders at a fixed rate for 30 s
 per step. Saga latency is measured in Postgres, from an order's creation to its completion. Each
-order makes four provider calls and around a dozen commits, counting the idempotency key, the
-saga transitions and the consumer's inbox writes.
+order makes four provider calls and, on that build (before week 6), around a dozen commits,
+counting the idempotency key, the saga transitions and the consumer's inbox writes.
 
 | Offered load | Completed | API p50 / p99 | Saga p50 / p99 |
 |---|---|---|---|
@@ -309,6 +309,24 @@ one host:
 Medians of five runs; the spread at 200/s, right at the ceiling, is up to 132%, against 0-38%
 below or well above it. The commit count is net of what the pollers commit with nothing to do
 (53/s).
+
+Week 6 cut that cost: the saga runs a claimed order's steps on one lease with one commit each, the
+timeline consumer writes each polled batch in one statement, and the outbox is partitioned by
+day. The full benchmark on that build, with the same settings, and the baseline's commit run
+again straight after it on the same VM
+([bench/results/week6-final.md](bench/results/week6-final.md)):
+
+| Offered load | Commits per order, before | After | Change |
+|---|---|---|---|
+| 50 orders/s | 15.7 | 10.4 | -34% |
+| 100 orders/s | 14.6 | 7.7 | -47% |
+| 200 orders/s | 13.1 | 6.0 | -54% |
+| 400 orders/s | 13.0 | 5.9 | -54% |
+
+Throughput and latency did not change beyond the noise: on a 4-vCPU host running payflow,
+Postgres, Redpanda and k6 together, the shared CPU sets the ceiling, not the database's commits.
+That VM held about 175 orders/s with either build, below the baseline's 201/s on another VM of
+the same type, which is why the comparison reruns the old build on the same machine.
 
 `bench/timers.sh` on a 4-vCPU cloud VM, everything on one host: 10,000 order payment-expiry
 timers due within one second, fired by three payflow processes. Each run drained in 10.4-13.8 s

@@ -1816,7 +1816,7 @@ the README used to show, cannot say whether a change helped.
 
 An order costs 13-16 commits net of idle polling: 15.8 at 50/s, 13.0 at 400/s. The count falls
 with load because the relay and the consumer pick up more events per poll when more are waiting.
-Week 6 aims to cut it by a third.
+Week 6 set out to cut it by a third.
 
 Week 6's changes (the merged claim and transition, tenders read with the claim, the batched inbox,
 the daily outbox partitions) were measured against the commit before them, back to back on the
@@ -1830,14 +1830,31 @@ half a core, and Postgres backends mostly waited on their clients rather than on
 4-vCPU host running everything, the shared CPU sets the ceiling, so the commit saving turns into
 throughput only where Postgres is the constraint, such as on its own machine or slower storage.
 
+The full benchmark on the finished build (aaba571), with the baseline's settings, confirms it
+([week6-final.md](../bench/results/week6-final.md)). Commits per order are 10.4, 7.7, 6.0 and 5.9
+at the four rates, 34-54% under both the committed baseline and the baseline's commit rerun
+straight afterwards on the same VM, with no overlap between ranges. Against the committed
+baseline `compare.py` called throughput and latency worse above 100/s (170 against 201 orders/s
+at 400/s), but the rerun put the old build at 174/s on that VM, and against it every
+throughput and latency difference is noise: the VM was slower, not the build. Two runs on
+different machines are not a comparison of builds until one build is run on both.
+
+At twice the ceiling the connection pool is the first thing to give: in the merged build's
+first run at 400/s, 30 of 11,784 requests failed after waiting 5 s for a connection, with 40 busy
+and up to 320 queued, and the other runs at that rate had none. Every accepted order completed.
+Refusing such load early, per merchant, rather than queueing it until the pool times out is
+week 7's work.
+
 ## Growing past one database
 
 The design already runs as several identical instances against one Postgres: workers and relays
 coordinate only through `SKIP LOCKED`, leases and compare-and-set, and nothing is held in memory
 between requests. What would change with more volume:
 
-Commits come first. An order costs around a dozen of them (idempotency claim and response, saga
-transitions, inbox), and at the benchmark's saturation point Postgres waits on WAL writes. The
+Commits come first. An order costs 6-10 of them net of idle polling (idempotency claim and
+response, the claim and one commit per saga step, its share of the relay's and the inbox's
+batches), down from 13-16 before week 6. On the benchmark's 4-vCPU host the shared CPU, not WAL,
+is the ceiling; with Postgres on its own machine, commits are what it spends its time on. The
 saga already runs every step of a claim on one lease with one commit per step (see [Running
 steps](#running-steps)), and the timeline consumer applies each polled batch of events in one
 statement (see [The consumer side](#the-consumer-side)); faster storage than a laptop's virtual

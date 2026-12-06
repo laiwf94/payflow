@@ -256,7 +256,10 @@ notes on GitHub link here.
   points of their own: inside the claim between leasing and reading the tenders, after the claim
   commits, and inside each step's transition before it commits. `MergedPathCrashTest` crashes
   the worker at every point an order passes, with the provider's key handling on and off, and
-  each order ends exactly as an uncrashed one does.
+  each order ends exactly as an uncrashed one does. Measured end to end with `bench/run.sh`
+  against the baseline's commit on the same VM, commits per order fell by 34% at 50 orders/s,
+  47% at 100/s and 54% at 200 and 400/s (15.7 to 10.4, 14.6 to 7.7, 13.1 to 6.0, 13.0 to 5.9),
+  with throughput and latency unchanged within the noise (`bench/results/week6-final.md`).
 - The timeline consumer is a batch listener (#28). Each poll's events are applied in one
   statement, and so one commit, instead of one transaction per event: the inbox insert uses
   `ON CONFLICT DO NOTHING ... RETURNING` and only the new events reach the timeline. A record
