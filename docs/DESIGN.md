@@ -1818,6 +1818,18 @@ An order costs 13-16 commits net of idle polling: 15.8 at 50/s, 13.0 at 400/s. T
 with load because the relay and the consumer pick up more events per poll when more are waiting.
 Week 6 aims to cut it by a third.
 
+Week 6's changes (the merged claim and transition, tenders read with the claim, the batched inbox,
+the daily outbox partitions) were measured against the commit before them, back to back on the
+same VM at the same four rates ([week6-compare.md](../bench/results/week6-compare.md)). Commits
+per order fell from 15.6 to 10.4 at 50/s, 14.7 to 8.6 at 100/s, 13.5 to 6.8 at 200/s and 13.2 to
+6.2 at 400/s, with no overlap between the two builds' ranges at any rate. The saving grows with
+load because the inbox is written once per polled batch. Throughput and saga p99 did not move
+beyond the noise: the ceiling is still 200-250 orders/s. Sampled at saturation, that host had
+under 5% CPU idle, with payflow on about 1.5 of its 4 cores and Docker's port proxy on almost
+half a core, and Postgres backends mostly waited on their clients rather than on WAL. On a
+4-vCPU host running everything, the shared CPU sets the ceiling, so the commit saving turns into
+throughput only where Postgres is the constraint, such as on its own machine or slower storage.
+
 ## Growing past one database
 
 The design already runs as several identical instances against one Postgres: workers and relays

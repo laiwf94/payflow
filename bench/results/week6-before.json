@@ -1,0 +1,538 @@
+{
+  "schema": 1,
+  "environment": {
+    "label": "before",
+    "started": "2026-12-06T02:43:55Z",
+    "build": {
+      "commit": "9741d6685a86ef92283c81674418e4daf1b44b8f",
+      "dirty": false
+    },
+    "machine": {
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "cores": 4,
+      "memory_gib": 15.7,
+      "virtualization": "docker",
+      "os": "Linux 6.18.44-fc-v1252 x86_64"
+    },
+    "versions": {
+      "java": "openjdk version \"25.0.5.1\" 2026-11-17 LTS",
+      "postgres": "17.10",
+      "redpanda": "v25.2.9",
+      "docker": "29.9.3",
+      "k6": "v1.4.2"
+    },
+    "settings": {
+      "rates": [
+        50,
+        100,
+        200,
+        400
+      ],
+      "duration": "30s",
+      "runs": 5,
+      "warmup": "30s",
+      "warmup_rate": 100,
+      "db_pool": 40,
+      "heap": "2g",
+      "pg_tmpfs": false,
+      "synchronous_commit": "on"
+    },
+    "idle_commits_per_s": 51.69
+  },
+  "runs": [
+    {
+      "rate": 50,
+      "repetition": 1,
+      "completed": 1501,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 50.0,
+      "api_p50_ms": 4.7,
+      "api_p99_ms": 9.5,
+      "saga_p50_ms": 18.2,
+      "saga_p99_ms": 36.6,
+      "commits": 26202,
+      "window_s": 43.9,
+      "commits_per_order": 15.94
+    },
+    {
+      "rate": 100,
+      "repetition": 1,
+      "completed": 3001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 100.0,
+      "api_p50_ms": 5.9,
+      "api_p99_ms": 18,
+      "saga_p50_ms": 24.9,
+      "saga_p99_ms": 61.8,
+      "commits": 47124,
+      "window_s": 52.3,
+      "commits_per_order": 14.8
+    },
+    {
+      "rate": 200,
+      "repetition": 1,
+      "completed": 6001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 199.7,
+      "api_p50_ms": 41.7,
+      "api_p99_ms": 159.4,
+      "saga_p50_ms": 186.8,
+      "saga_p99_ms": 515.6,
+      "commits": 86166,
+      "window_s": 97.3,
+      "commits_per_order": 13.52
+    },
+    {
+      "rate": 400,
+      "repetition": 1,
+      "completed": 12001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 239.1,
+      "api_p50_ms": 183.8,
+      "api_p99_ms": 1043.3,
+      "saga_p50_ms": 14821.8,
+      "saga_p99_ms": 20105.7,
+      "commits": 166344,
+      "window_s": 174.7,
+      "commits_per_order": 13.11
+    },
+    {
+      "rate": 50,
+      "repetition": 2,
+      "completed": 1501,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 50.0,
+      "api_p50_ms": 4.4,
+      "api_p99_ms": 11.3,
+      "saga_p50_ms": 17.4,
+      "saga_p99_ms": 37.9,
+      "commits": 25591,
+      "window_s": 43.9,
+      "commits_per_order": 15.54
+    },
+    {
+      "rate": 100,
+      "repetition": 2,
+      "completed": 3001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 99.9,
+      "api_p50_ms": 7.5,
+      "api_p99_ms": 21,
+      "saga_p50_ms": 29.5,
+      "saga_p99_ms": 67.9,
+      "commits": 45479,
+      "window_s": 54.6,
+      "commits_per_order": 14.21
+    },
+    {
+      "rate": 200,
+      "repetition": 2,
+      "completed": 6001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 198.9,
+      "api_p50_ms": 36.6,
+      "api_p99_ms": 103.5,
+      "saga_p50_ms": 151.7,
+      "saga_p99_ms": 349.0,
+      "commits": 86820,
+      "window_s": 150.6,
+      "commits_per_order": 13.17
+    },
+    {
+      "rate": 400,
+      "repetition": 2,
+      "completed": 12001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 249.5,
+      "api_p50_ms": 164.6,
+      "api_p99_ms": 888.1,
+      "saga_p50_ms": 11662.2,
+      "saga_p99_ms": 18005.3,
+      "commits": 167486,
+      "window_s": 179.9,
+      "commits_per_order": 13.18
+    },
+    {
+      "rate": 50,
+      "repetition": 3,
+      "completed": 1501,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 50.0,
+      "api_p50_ms": 5.2,
+      "api_p99_ms": 9.3,
+      "saga_p50_ms": 20.3,
+      "saga_p99_ms": 34.0,
+      "commits": 25872,
+      "window_s": 43.9,
+      "commits_per_order": 15.72
+    },
+    {
+      "rate": 100,
+      "repetition": 3,
+      "completed": 3000,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 100.0,
+      "api_p50_ms": 6.4,
+      "api_p99_ms": 14.2,
+      "saga_p50_ms": 26.8,
+      "saga_p99_ms": 50.6,
+      "commits": 47053,
+      "window_s": 53.4,
+      "commits_per_order": 14.76
+    },
+    {
+      "rate": 200,
+      "repetition": 3,
+      "completed": 6001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 199.5,
+      "api_p50_ms": 28.5,
+      "api_p99_ms": 86.9,
+      "saga_p50_ms": 120.0,
+      "saga_p99_ms": 292.7,
+      "commits": 87229,
+      "window_s": 90.7,
+      "commits_per_order": 13.75
+    },
+    {
+      "rate": 400,
+      "repetition": 3,
+      "completed": 12001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 237.8,
+      "api_p50_ms": 184.3,
+      "api_p99_ms": 1007.8,
+      "saga_p50_ms": 14898.9,
+      "saga_p99_ms": 20364.2,
+      "commits": 167360,
+      "window_s": 188.3,
+      "commits_per_order": 13.13
+    },
+    {
+      "rate": 50,
+      "repetition": 4,
+      "completed": 1500,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 50.0,
+      "api_p50_ms": 6,
+      "api_p99_ms": 11.4,
+      "saga_p50_ms": 23.3,
+      "saga_p99_ms": 42.7,
+      "commits": 25655,
+      "window_s": 44,
+      "commits_per_order": 15.59
+    },
+    {
+      "rate": 100,
+      "repetition": 4,
+      "completed": 3001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 99.9,
+      "api_p50_ms": 8.1,
+      "api_p99_ms": 28.1,
+      "saga_p50_ms": 32.3,
+      "saga_p99_ms": 101.6,
+      "commits": 46485,
+      "window_s": 57.1,
+      "commits_per_order": 14.51
+    },
+    {
+      "rate": 200,
+      "repetition": 4,
+      "completed": 6001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 199.4,
+      "api_p50_ms": 40,
+      "api_p99_ms": 151.7,
+      "saga_p50_ms": 162.3,
+      "saga_p99_ms": 472.6,
+      "commits": 86378,
+      "window_s": 96.6,
+      "commits_per_order": 13.56
+    },
+    {
+      "rate": 400,
+      "repetition": 4,
+      "completed": 12000,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 224.8,
+      "api_p50_ms": 218.2,
+      "api_p99_ms": 1273.8,
+      "saga_p50_ms": 17597.3,
+      "saga_p99_ms": 23324.5,
+      "commits": 167174,
+      "window_s": 178.6,
+      "commits_per_order": 13.16
+    },
+    {
+      "rate": 50,
+      "repetition": 5,
+      "completed": 1501,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 50.0,
+      "api_p50_ms": 4.1,
+      "api_p99_ms": 11.2,
+      "saga_p50_ms": 16.6,
+      "saga_p99_ms": 39.4,
+      "commits": 25468,
+      "window_s": 43.9,
+      "commits_per_order": 15.46
+    },
+    {
+      "rate": 100,
+      "repetition": 5,
+      "completed": 3001,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 99.9,
+      "api_p50_ms": 7.6,
+      "api_p99_ms": 19.7,
+      "saga_p50_ms": 30.3,
+      "saga_p99_ms": 69.2,
+      "commits": 47039,
+      "window_s": 55.9,
+      "commits_per_order": 14.71
+    },
+    {
+      "rate": 200,
+      "repetition": 5,
+      "completed": 6000,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 189.3,
+      "api_p50_ms": 186.8,
+      "api_p99_ms": 883.8,
+      "saga_p50_ms": 1096.7,
+      "saga_p99_ms": 2633.8,
+      "commits": 84256,
+      "window_s": 139,
+      "commits_per_order": 12.85
+    },
+    {
+      "rate": 400,
+      "repetition": 5,
+      "completed": 12000,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": 224.9,
+      "api_p50_ms": 208.6,
+      "api_p99_ms": 1157.1,
+      "saga_p50_ms": 17722.8,
+      "saga_p99_ms": 23111.9,
+      "commits": 167676,
+      "window_s": 188.3,
+      "commits_per_order": 13.16
+    }
+  ],
+  "summary": {
+    "50": {
+      "runs": 5,
+      "completed": 7504,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": {
+        "median": 50.0,
+        "min": 50.0,
+        "max": 50.0,
+        "spread_pct": 0.0,
+        "n": 5
+      },
+      "api_p50_ms": {
+        "median": 4.7,
+        "min": 4.1,
+        "max": 6.0,
+        "spread_pct": 40.4,
+        "n": 5
+      },
+      "api_p99_ms": {
+        "median": 11.2,
+        "min": 9.3,
+        "max": 11.4,
+        "spread_pct": 18.7,
+        "n": 5
+      },
+      "saga_p50_ms": {
+        "median": 18.2,
+        "min": 16.6,
+        "max": 23.3,
+        "spread_pct": 36.8,
+        "n": 5
+      },
+      "saga_p99_ms": {
+        "median": 37.9,
+        "min": 34.0,
+        "max": 42.7,
+        "spread_pct": 23.0,
+        "n": 5
+      },
+      "commits_per_order": {
+        "median": 15.59,
+        "min": 15.46,
+        "max": 15.94,
+        "spread_pct": 3.1,
+        "n": 5
+      }
+    },
+    "100": {
+      "runs": 5,
+      "completed": 15004,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": {
+        "median": 99.9,
+        "min": 99.9,
+        "max": 100.0,
+        "spread_pct": 0.1,
+        "n": 5
+      },
+      "api_p50_ms": {
+        "median": 7.5,
+        "min": 5.9,
+        "max": 8.1,
+        "spread_pct": 29.3,
+        "n": 5
+      },
+      "api_p99_ms": {
+        "median": 19.7,
+        "min": 14.2,
+        "max": 28.1,
+        "spread_pct": 70.6,
+        "n": 5
+      },
+      "saga_p50_ms": {
+        "median": 29.5,
+        "min": 24.9,
+        "max": 32.3,
+        "spread_pct": 25.1,
+        "n": 5
+      },
+      "saga_p99_ms": {
+        "median": 67.9,
+        "min": 50.6,
+        "max": 101.6,
+        "spread_pct": 75.1,
+        "n": 5
+      },
+      "commits_per_order": {
+        "median": 14.71,
+        "min": 14.21,
+        "max": 14.8,
+        "spread_pct": 4.0,
+        "n": 5
+      }
+    },
+    "200": {
+      "runs": 5,
+      "completed": 30004,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": {
+        "median": 199.4,
+        "min": 189.3,
+        "max": 199.7,
+        "spread_pct": 5.2,
+        "n": 5
+      },
+      "api_p50_ms": {
+        "median": 40.0,
+        "min": 28.5,
+        "max": 186.8,
+        "spread_pct": 395.8,
+        "n": 5
+      },
+      "api_p99_ms": {
+        "median": 151.7,
+        "min": 86.9,
+        "max": 883.8,
+        "spread_pct": 525.3,
+        "n": 5
+      },
+      "saga_p50_ms": {
+        "median": 162.3,
+        "min": 120.0,
+        "max": 1096.7,
+        "spread_pct": 601.8,
+        "n": 5
+      },
+      "saga_p99_ms": {
+        "median": 472.6,
+        "min": 292.7,
+        "max": 2633.8,
+        "spread_pct": 495.4,
+        "n": 5
+      },
+      "commits_per_order": {
+        "median": 13.52,
+        "min": 12.85,
+        "max": 13.75,
+        "spread_pct": 6.7,
+        "n": 5
+      }
+    },
+    "400": {
+      "runs": 5,
+      "completed": 60003,
+      "unfinished": 0,
+      "api_errors": 0,
+      "throughput": {
+        "median": 237.8,
+        "min": 224.8,
+        "max": 249.5,
+        "spread_pct": 10.4,
+        "n": 5
+      },
+      "api_p50_ms": {
+        "median": 184.3,
+        "min": 164.6,
+        "max": 218.2,
+        "spread_pct": 29.1,
+        "n": 5
+      },
+      "api_p99_ms": {
+        "median": 1043.3,
+        "min": 888.1,
+        "max": 1273.8,
+        "spread_pct": 37.0,
+        "n": 5
+      },
+      "saga_p50_ms": {
+        "median": 14898.9,
+        "min": 11662.2,
+        "max": 17722.8,
+        "spread_pct": 40.7,
+        "n": 5
+      },
+      "saga_p99_ms": {
+        "median": 20364.2,
+        "min": 18005.3,
+        "max": 23324.5,
+        "spread_pct": 26.1,
+        "n": 5
+      },
+      "commits_per_order": {
+        "median": 13.16,
+        "min": 13.11,
+        "max": 13.18,
+        "spread_pct": 0.5,
+        "n": 5
+      }
+    }
+  }
+}
