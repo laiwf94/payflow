@@ -28,7 +28,8 @@
 #
 # The API's per-merchant rate limit is raised out of the way (RATE_LIMIT_RATE and
 # RATE_LIMIT_BURST, both 1,000,000 here): this measures the saga, and every order comes from one
-# merchant at up to 2,000 a second, ten times the default limit.
+# merchant at up to 2,000 a second, ten times the default limit. For the same reason the saga's
+# per-merchant cap is the whole worker (MERCHANT_MAX_IN_FLIGHT, 256), as it was before the cap.
 #
 # Needs docker, k6, jq, python3 and a JDK 25.
 set -euo pipefail
@@ -126,6 +127,7 @@ PAYFLOW_DB_URL=jdbc:postgresql://127.0.0.1:$PG_PORT/payflow PAYFLOW_DB_PASSWORD=
 PAYFLOW_DB_POOL=$DB_POOL PAYFLOW_KAFKA_BOOTSTRAP=127.0.0.1:$KAFKA_PORT PAYFLOW_API_KEYS="acme:$HASH" \
 PAYFLOW_PORT=$API_PORT PAYFLOW_MANAGEMENT_PORT=$((API_PORT + 1)) \
 PAYFLOW_RATE_LIMIT_RATE=${RATE_LIMIT_RATE:-1000000} PAYFLOW_RATE_LIMIT_BURST=${RATE_LIMIT_BURST:-1000000} \
+PAYFLOW_SAGA_MERCHANT_MAX_IN_FLIGHT=${MERCHANT_MAX_IN_FLIGHT:-256} \
   java -Xmx"$HEAP" -jar build/libs/payflow.jar \
   --logging.level.io.github.laiwf94.payflow=WARN \
   > "$OUT/app.log" 2>&1 &

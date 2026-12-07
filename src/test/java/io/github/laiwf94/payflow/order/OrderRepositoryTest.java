@@ -10,12 +10,14 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -263,6 +265,190 @@ class OrderRepositoryTest {
                     StateChange.to(OrderState.INVENTORY_RESERVED).build(),
                     now))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  private List<Order> insertDue(String merchant, int n, Instant from) {
+    List<Order> orders = new ArrayList<>();
+    for (int i = 0; i < n; i++) {
+      Order o = Orders.pending(merchant, from.minusMillis(n - i));
+      repo.insert(o);
+      orders.add(o);
+    }
+    return orders;
+  }
+
+  private static Map<String, Long> byMerchant(List<Claim> claims) {
+    return claims.stream()
+        .collect(Collectors.groupingBy(c -> c.order().merchantId(), Collectors.counting()));
+  }
+
+  @Test
+  void aBacklogAtOneMerchantTakesTurnsWithTheOthers() {
+    // acme's 100 orders are all older than anything globex or initech has waiting.
+    List<Order> acme = insertDue("acme", 100, now.minusSeconds(60));
+    List<Order> globex = insertDue("globex", 3, now.minusSeconds(1));
+    List<Order> initech = insertDue("initech", 1, now);
+
+    List<Claim> batch = repo.claimDue(now, LEASE, 10, 1_000, Map.of());
+
+    assertThat(byMerchant(batch))
+        .containsExactlyInAnyOrderEntriesOf(Map.of("acme", 6L, "globex", 3L, "initech", 1L));
+    assertThat(batch)
+        .extracting(c -> c.order().id())
+        .as("each merchant's oldest first")
+        .containsAll(acme.subList(0, 6).stream().map(Order::id).toList())
+        .containsAll(globex.stream().map(Order::id).toList())
+        .contains(initech.getFirst().id());
+    assertThat(repo.claimDue(now, LEASE, 10, 1_000, Map.of()))
+        .as("only acme has orders left")
+        .extracting(c -> c.order().id())
+        .containsExactlyInAnyOrderElementsOf(acme.subList(6, 16).stream().map(Order::id).toList());
+  }
+
+  @Test
+  void theMerchantsWithFewestInFlightGoFirst() {
+    insertDue("acme", 20, now.minusSeconds(60));
+    insertDue("globex", 20, now);
+
+    // acme already has 5 running, so globex's first 5 slots come before acme's first.
+    assertThat(byMerchant(repo.claimDue(now, LEASE, 5, 1_000, Map.of("acme", 5))))
+        .containsExactlyEntriesOf(Map.of("globex", 5L));
+    // Now both have 5 running: they alternate.
+    assertThat(byMerchant(repo.claimDue(now, LEASE, 6, 1_000, Map.of("acme", 5, "globex", 5))))
+        .containsExactlyInAnyOrderEntriesOf(Map.of("acme", 3L, "globex", 3L));
+  }
+
+  @Test
+  void noMerchantIsGivenMoreThanItsCap() {
+    insertDue("acme", 50, now.minusSeconds(60));
+    insertDue("globex", 2, now);
+
+    assertThat(byMerchant(repo.claimDue(now, LEASE, 64, 4, Map.of("acme", 2, "initech", 9))))
+        .as("acme has 2 of its 4 running")
+        .containsExactlyInAnyOrderEntriesOf(Map.of("acme", 2L, "globex", 2L));
+    assertThat(repo.claimDue(now, LEASE, 64, 4, Map.of("acme", 4)))
+        .as("acme is at its cap and globex has nothing left")
+        .isEmpty();
+    assertThat(repo.claimDue(now, LEASE, 64, 4, Map.of("acme", 7)))
+        .as("over the cap counts as at it")
+        .isEmpty();
+    assertThat(byMerchant(repo.claimDue(now, LEASE, 64, 4, Map.of())))
+        .containsExactlyEntriesOf(Map.of("acme", 4L));
+    assertThatThrownBy(() -> repo.claimDue(now, LEASE, 1, 0, Map.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> repo.claimDue(now, LEASE, 0, 1, Map.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void ordersThatAreLeasedNotDueOrFinishedAreNotOffered() {
+    Order leased = Orders.pending("acme", now.minusSeconds(3));
+    Order later = Orders.pending("acme", now.plusSeconds(10));
+    repo.insert(leased);
+    repo.insert(later);
+    repo.claimDue(now, LEASE, 1, 1_000, Map.of());
+    // A merchant with nothing due must not hide the merchants after it.
+    repo.insert(Orders.pending("aaa", now.plusSeconds(3_600)));
+    Order waiting = Orders.pending("zeta", now);
+    repo.insert(waiting);
+
+    assertThat(repo.claimDue(now, LEASE, 10, 1_000, Map.of()))
+        .extracting(c -> c.order().id())
+        .containsExactly(waiting.id());
+    assertThat(repo.claimDue(now.plus(LEASE).plusSeconds(1), LEASE, 10, 1_000, Map.of()))
+        .as("the leases ran out and the later order is due")
+        .extracting(c -> c.order().id())
+        .containsExactlyInAnyOrder(leased.id(), later.id(), waiting.id());
+  }
+
+  /**
+   * Walking the merchants and reading each one's due orders must be index probes, and locking the
+   * chosen ones a lookup by id, so a poll costs the same whether a merchant has a hundred orders
+   * waiting or a hundred thousand.
+   */
+  @Test
+  void theClaimWalksTheMerchantDueIndex() {
+    // Copies of one order, so the planner sees a backlog worth avoiding.
+    Order template = Orders.pending("acme", now.minusSeconds(60));
+    repo.insert(template);
+    jdbc.sql(
+            """
+            INSERT INTO orders
+            SELECT (jsonb_populate_record(o, jsonb_build_object(
+                'id', gen_random_uuid(), 'correlation_id', gen_random_uuid()::text,
+                'merchant_reference', NULL,
+                'merchant_id', CASE WHEN g % 100 = 0 THEN 'globex' ELSE 'acme' END))).*
+            FROM orders o, generate_series(1, 20000) g
+            """)
+        .update();
+    jdbc.sql("ANALYZE orders").update();
+    String plan =
+        transactions.execute(
+            tx -> {
+              jdbc.sql("SET LOCAL enable_seqscan = off").update();
+              jdbc.sql("SET LOCAL enable_bitmapscan = off").update();
+              return String.join(
+                  "\n",
+                  jdbc.sql("EXPLAIN " + OrderRepository.CLAIM_DUE)
+                      .param("now", OrderRepository.ts(now))
+                      .param("leaseUntil", OrderRepository.ts(now.plus(LEASE)))
+                      .param("limit", 64)
+                      .param("cap", 48)
+                      .param("offer", 128)
+                      .param("merchants", new String[] {"acme"})
+                      .param("counts", new Integer[] {3})
+                      .query(String.class)
+                      .list());
+            });
+    assertThat(plan)
+        .contains("Recursive Union")
+        .containsPattern("Index (Only )?Scan using orders_merchant_due on orders o")
+        .containsPattern(
+            "Index Cond: \\(\\(merchant_id = m(_\\d+)?\\.merchant_id\\) AND \\(next_attempt_at <=")
+        .containsPattern("Index Scan using orders_pkey on orders o_\\d+")
+        .doesNotContain("Seq Scan")
+        .doesNotContainPattern("Index Cond: \\(next_attempt_at <=");
+  }
+
+  @Test
+  void concurrentClaimersSharingByMerchantNeverShareAnOrderAndRespectTheCap() throws Exception {
+    insertDue("acme", 150, now.minusSeconds(60));
+    insertDue("globex", 50, now);
+    ExecutorService pool = Executors.newFixedThreadPool(8);
+    try {
+      // Seven of the eight could hold acme's 150 within the cap of 30, so one claimer that keeps
+      // losing every candidate to the others and stops early can't leave orders behind.
+      List<Callable<List<Claim>>> tasks = new ArrayList<>();
+      for (int t = 0; t < 8; t++) {
+        tasks.add(
+            () -> {
+              List<Claim> mine = new ArrayList<>();
+              int idle = 0;
+              while (idle < 5) {
+                // Each claimer is a worker with no order finishing: the cap binds per claimer.
+                Map<String, Integer> running =
+                    byMerchant(mine).entrySet().stream()
+                        .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().intValue()));
+                List<Claim> batch = repo.claimDue(now, LEASE, 7, 30, running);
+                mine.addAll(batch);
+                idle = batch.isEmpty() ? idle + 1 : 0;
+              }
+              return mine;
+            });
+      }
+      Set<UUID> all = new HashSet<>();
+      int total = 0;
+      for (Future<List<Claim>> f : pool.invokeAll(tasks)) {
+        List<Claim> mine = f.get();
+        total += mine.size();
+        mine.forEach(c -> all.add(c.order().id()));
+        assertThat(byMerchant(mine).values()).allMatch(n -> n <= 30);
+      }
+      assertThat(all).as("no order claimed twice").hasSize(total);
+      assertThat(all).as("every order is claimed").hasSize(200);
+    } finally {
+      pool.shutdownNow();
+    }
   }
 
   @Test

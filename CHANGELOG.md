@@ -31,6 +31,12 @@ notes on GitHub link here.
   cross-cutting `429 rate_limited` with `Retry-After`; it does nothing and stores no idempotency
   key. Every authenticated response carries `RateLimit-Limit`, `RateLimit-Remaining` and
   `RateLimit-Reset`. Refusals are counted in `payflow.api.rate_limited` by merchant.
+- Fair saga share between merchants (#29): each claim goes first to the merchants with the fewest
+  orders in flight on that instance, oldest due first within a merchant, and no merchant has more
+  than `payflow.saga.merchant-max-in-flight` in flight (`PAYFLOW_SAGA_MERCHANT_MAX_IN_FLIGHT`, by
+  default three quarters of `max-in-flight`). The gauge `payflow.saga.in_flight` counts them by
+  merchant. Migration V40 replaces the `orders_due` index with `orders_merchant_due`
+  `(merchant_id, next_attempt_at)`, built concurrently.
 - Split tender on `POST /v1/orders` (#27): `tenders`, 1-16 of `payment_method` and `amount`,
   instead of `payment_method`. The amounts must add up to the total in the order's currency, or
   the order is `400 invalid_argument` and nothing is written. Tenders are authorized in the order

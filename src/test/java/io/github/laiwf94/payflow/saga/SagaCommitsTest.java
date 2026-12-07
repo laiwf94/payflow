@@ -124,7 +124,7 @@ class SagaCommitsTest {
 
   private static String kind(Transaction t) {
     List<String> s = t.statements();
-    if (s.getFirst().startsWith("WITH due AS")) {
+    if (s.getFirst().startsWith("WITH RECURSIVE merchants AS")) {
       return "claim";
     }
     return s.stream().anyMatch(q -> q.startsWith("UPDATE orders SET state"))

@@ -512,7 +512,8 @@ class RefundWorkerTest {
             8,
             Duration.ofMinutes(2),
             Duration.ofSeconds(1),
-            Duration.ofMillis(300));
+            Duration.ofMillis(300),
+            0);
     RefundWorker w = worker(hanging, CrashPoints.NONE, running);
     w.start();
     assertThat(w.isRunning()).isTrue();
@@ -557,7 +558,8 @@ class RefundWorkerTest {
             8,
             Duration.ofMinutes(2),
             Duration.ofSeconds(1),
-            Duration.ofSeconds(1));
+            Duration.ofSeconds(1),
+            0);
     RefundWorker w = worker(step, CrashPoints.NONE, running);
     started.add(w);
     w.start();

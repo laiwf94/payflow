@@ -156,7 +156,24 @@ public class OrderTransitions {
    */
   @Transactional
   public List<Claimed> claimDue(Instant now, Duration lease, int limit, CrashPoints crash) {
-    List<Claim> claims = repo.claimDue(now, lease, limit);
+    return claimDue(now, lease, limit, Integer.MAX_VALUE, Map.of(), crash);
+  }
+
+  /**
+   * {@link #claimDue(Instant, Duration, int, CrashPoints)} sharing the batch between merchants:
+   * none gets more than {@code merchantCap} less what {@code running} says it already has in
+   * flight, and those with the fewest in flight go first (see {@link OrderRepository#claimDue(
+   * Instant, Duration, int, int, Map)}).
+   */
+  @Transactional
+  public List<Claimed> claimDue(
+      Instant now,
+      Duration lease,
+      int limit,
+      int merchantCap,
+      Map<String, Integer> running,
+      CrashPoints crash) {
+    List<Claim> claims = repo.claimDue(now, lease, limit, merchantCap, running);
     if (claims.isEmpty()) {
       return List.of();
     }

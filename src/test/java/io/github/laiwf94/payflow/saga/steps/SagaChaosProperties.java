@@ -446,7 +446,8 @@ class SagaChaosProperties {
             6,
             Duration.ofSeconds(60),
             Duration.ofSeconds(1),
-            Duration.ofSeconds(5));
+            Duration.ofSeconds(5),
+            0);
     UnknownOutcomes unknown = new UnknownOutcomes(new SimpleMeterRegistry());
     var pay =
         new PaymentProviders(

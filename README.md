@@ -131,6 +131,12 @@ can be sent again with the same `Idempotency-Key`. Every authenticated response 
 `PAYFLOW_RATE_LIMIT_MERCHANTS_<ID>_RATE` and `_BURST`; refusals are counted in
 `payflow_api_rate_limited_total` by merchant.
 
+Merchants also share the saga worker. Each claim hands free slots first to the merchants with the
+fewest orders in flight, and no merchant gets more than `PAYFLOW_SAGA_MERCHANT_MAX_IN_FLIGHT` of an
+instance's 256 (by default three quarters, 192), so a flash sale or a backlog stuck on a slow
+provider at one merchant leaves room for the others. `payflow_saga_in_flight` shows each merchant's
+count.
+
 Webhooks are only sent to public addresses: a URL whose host is, or resolves to, a loopback,
 private, link-local, metadata or CGNAT address is refused at registration and on every send. For
 a development stack whose merchant server is on a private network, list that network in
@@ -272,7 +278,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 All of it runs against real Postgres and Redpanda through Testcontainers.
 
 ```console
-$ ./gradlew check          # format, Error Prone, 822 tests, 90% line coverage floor (currently 94%)
+$ ./gradlew check          # format, Error Prone, 846 tests, 90% line coverage floor (currently 94%)
 $ ./bench/run.sh           # end-to-end benchmark: 5 runs per rate, median and spread
 $ ./bench/compare.py A B   # diff two benchmark results, flagging what is beyond the noise
 $ ./bench/timers.sh        # 10,000 timers due in one second, three instances

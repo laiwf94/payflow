@@ -21,6 +21,10 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param shutdownGrace how long a stopping worker waits for in-flight steps before handing their
  *     orders back unfinished; keep it inside the platform's stop timeout (10 s for {@code docker
  *     stop}, 30 s for Kubernetes)
+ * @param merchantMaxInFlight most orders of one merchant this instance processes at once, so one
+ *     merchant's flash sale or slow orders always leave room for the others; 0 (the default) means
+ *     three quarters of {@code maxInFlight}, and setting it to {@code maxInFlight} turns the cap
+ *     off while keeping the fair order of claims
  */
 @ConfigurationProperties("payflow.saga")
 public record SagaProperties(
@@ -34,11 +38,18 @@ public record SagaProperties(
     @DefaultValue("8") int maxAttempts,
     @DefaultValue("2m") Duration stepTimeout,
     @DefaultValue("2s") Duration unknownOutcomeDelay,
-    @DefaultValue("5s") Duration shutdownGrace) {
+    @DefaultValue("5s") Duration shutdownGrace,
+    @DefaultValue("0") int merchantMaxInFlight) {
 
   public SagaProperties {
     if (batchSize < 1 || batchSize > 1000 || maxInFlight < 1 || maxInFlight > 10_000) {
       throw new IllegalArgumentException("batch size must be 1-1000 and max in flight 1-10000");
+    }
+    if (merchantMaxInFlight == 0) {
+      merchantMaxInFlight = Math.max(1, maxInFlight * 3 / 4);
+    }
+    if (merchantMaxInFlight < 1 || merchantMaxInFlight > maxInFlight) {
+      throw new IllegalArgumentException("merchant max in flight must be 1 to max in flight");
     }
     if (maxAttempts < 1) {
       throw new IllegalArgumentException("max attempts must be at least 1");

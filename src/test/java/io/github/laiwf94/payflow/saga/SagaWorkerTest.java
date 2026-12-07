@@ -14,6 +14,7 @@ import io.github.laiwf94.payflow.order.Orders;
 import io.github.laiwf94.payflow.saga.StepOutcome.Fields;
 import io.github.laiwf94.payflow.support.Db;
 import io.github.laiwf94.payflow.support.MutableClock;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -47,6 +48,7 @@ class SagaWorkerTest {
   private final Map<OrderState, BiFunction<Order, Boolean, StepOutcome>> script =
       new EnumMap<>(OrderState.class);
   private final List<String> calls = new ArrayList<>();
+  private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
   @BeforeEach
   void setUp() {
@@ -90,7 +92,25 @@ class SagaWorkerTest {
         maxAttempts,
         stepTimeout,
         Duration.ofSeconds(2),
-        shutdownGrace);
+        shutdownGrace,
+        0);
+  }
+
+  /** A background worker with room for {@code maxInFlight} orders, {@code cap} per merchant. */
+  private static SagaProperties capped(int maxInFlight, int cap, Duration pollInterval) {
+    return new SagaProperties(
+        true,
+        Duration.ofSeconds(30),
+        pollInterval,
+        64,
+        maxInFlight,
+        Duration.ofMillis(100),
+        Duration.ofSeconds(5),
+        5,
+        Duration.ofMinutes(2),
+        Duration.ofSeconds(2),
+        Duration.ofSeconds(5),
+        cap);
   }
 
   private SagaWorker worker(SagaProperties p, CrashPoints crash) {
@@ -120,7 +140,7 @@ class SagaWorkerTest {
         clock,
         new Backoff(p.backoffBase(), p.backoffCap(), new SplittableRandom(1)),
         crash,
-        new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+        meters);
   }
 
   private SagaWorker worker() {
@@ -435,6 +455,89 @@ class SagaWorkerTest {
   }
 
   @Test
+  void oneClaimTakesNoMoreOfAMerchantThanItsCap() {
+    for (int i = 0; i < 10; i++) {
+      insert();
+    }
+    Order other = Orders.pending("globex", clock.instant());
+    repo.insert(other);
+    SagaWorker w = worker(capped(8, 4, Duration.ofMillis(20)), NONE);
+    assertThat(w.runOnce()).as("4 of acme's 10, and globex's one").isEqualTo(5);
+    assertThat(load(other).state()).isEqualTo(COMPLETED);
+    assertThat(w.runningByMerchant()).as("all counted out again").isEmpty();
+    assertThat(meters.get("payflow.saga.in_flight").tag("merchant", "acme").gauge().value())
+        .isZero();
+  }
+
+  /**
+   * A merchant whose orders all hang holds only its cap; another merchant's orders still run at
+   * once. A minute-long poll means only the wake-up when a merchant drops below its cap can explain
+   * the backlog draining after the hang ends.
+   */
+  @Test
+  void aMerchantStuckAtItsCapLeavesRoomForTheOthers() {
+    CountDownLatch hang = new CountDownLatch(1);
+    AtomicInteger acmeNow = new AtomicInteger();
+    AtomicInteger acmeMost = new AtomicInteger();
+    script.put(
+        PENDING,
+        (o, r) -> {
+          if (o.merchantId().equals("acme")) {
+            acmeMost.accumulateAndGet(acmeNow.incrementAndGet(), Math::max);
+            awaitUninterruptibly(hang);
+            acmeNow.decrementAndGet();
+          }
+          return new StepOutcome.Advance(INVENTORY_RESERVED, Fields.reservation("r"));
+        });
+    SagaWorker w = worker(capped(8, 3, Duration.ofMinutes(1)), NONE);
+    w.start();
+    try {
+      List<Order> acme = new ArrayList<>();
+      for (int i = 0; i < 20; i++) {
+        acme.add(insert());
+      }
+      w.wakeUp();
+      await().atMost(Duration.ofSeconds(10)).until(() -> acmeNow.get() == 3);
+      List<Order> globex = new ArrayList<>();
+      for (int i = 0; i < 10; i++) {
+        Order o = Orders.pending("globex", clock.instant());
+        repo.insert(o);
+        globex.add(o);
+      }
+      w.wakeUp();
+      await()
+          .atMost(Duration.ofSeconds(10))
+          .until(() -> globex.stream().allMatch(o -> load(o).state() == COMPLETED));
+      assertThat(acmeMost.get()).isEqualTo(3);
+      assertThat(w.runningByMerchant()).containsExactlyEntriesOf(Map.of("acme", 3));
+      assertThat(meters.get("payflow.saga.in_flight").tag("merchant", "acme").gauge().value())
+          .isEqualTo(3.0);
+      assertThat(acme).filteredOn(o -> load(o).state() == PENDING).hasSize(20);
+
+      hang.countDown();
+      await()
+          .atMost(Duration.ofSeconds(20))
+          .until(() -> acme.stream().allMatch(o -> load(o).state() == COMPLETED));
+      assertThat(acmeMost.get()).as("never past the cap").isEqualTo(3);
+      await().atMost(Duration.ofSeconds(5)).until(() -> w.runningByMerchant().isEmpty());
+    } finally {
+      hang.countDown();
+      w.stop();
+    }
+  }
+
+  @Test
+  void theMerchantCapDefaultsToThreeQuartersAndMustFit() {
+    assertThat(props(5, Duration.ofMinutes(1), false).merchantMaxInFlight()).isEqualTo(48);
+    assertThat(capped(1, 0, Duration.ofMillis(10)).merchantMaxInFlight()).isEqualTo(1);
+    assertThat(capped(8, 8, Duration.ofMillis(10)).merchantMaxInFlight()).isEqualTo(8);
+    assertThatThrownBy(() -> capped(8, 9, Duration.ofMillis(10)))
+        .hasMessageContaining("merchant max in flight");
+    assertThatThrownBy(() -> capped(8, -1, Duration.ofMillis(10)))
+        .hasMessageContaining("merchant max in flight");
+  }
+
+  @Test
   void stopLetsTheRunningStepFinishThenHandsTheOrderBack() throws Exception {
     CountDownLatch entered = new CountDownLatch(1);
     CountDownLatch answer = new CountDownLatch(1);
@@ -636,7 +739,8 @@ class SagaWorkerTest {
                     1,
                     Duration.ofSeconds(1),
                     Duration.ZERO,
-                    Duration.ZERO))
+                    Duration.ZERO,
+                    0))
         .hasMessageContaining("lease");
     assertThatThrownBy(
             () ->
@@ -651,7 +755,8 @@ class SagaWorkerTest {
                     1,
                     Duration.ofSeconds(1),
                     Duration.ZERO,
-                    Duration.ZERO))
+                    Duration.ZERO,
+                    0))
         .hasMessageContaining("batch size");
   }
 

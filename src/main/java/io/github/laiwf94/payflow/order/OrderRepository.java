@@ -160,31 +160,104 @@ public class OrderRepository {
   }
 
   /**
-   * Leases up to {@code limit} due orders. {@code SKIP LOCKED} lets many workers poll the same
-   * table without blocking on each other's rows; the lease (not the row lock) is what protects an
-   * order while its step runs, because no transaction stays open across an external call.
+   * The claim, shared between merchants; see {@link #claimDue(Instant, Duration, int, int, Map)}.
+   */
+  static final String CLAIM_DUE =
+      """
+      WITH RECURSIVE merchants AS (
+          (SELECT merchant_id FROM orders
+           WHERE next_attempt_at IS NOT NULL
+           ORDER BY merchant_id LIMIT 1)
+          UNION ALL
+          SELECT (SELECT o.merchant_id FROM orders o
+                  WHERE o.next_attempt_at IS NOT NULL AND o.merchant_id > m.merchant_id
+                  ORDER BY o.merchant_id LIMIT 1)
+          FROM merchants m
+          WHERE m.merchant_id IS NOT NULL
+      ),
+      candidates AS (
+          SELECT c.id, c.next_attempt_at,
+                 COALESCE(r.n, 0) + row_number() OVER (
+                     PARTITION BY m.merchant_id ORDER BY c.next_attempt_at, c.id) AS slot
+          FROM merchants m
+          LEFT JOIN unnest(CAST(:merchants AS text[]), CAST(:counts AS int[]))
+              AS r(merchant_id, n) ON r.merchant_id = m.merchant_id
+          CROSS JOIN LATERAL (
+              SELECT o.id, o.next_attempt_at
+              FROM orders o
+              WHERE o.merchant_id = m.merchant_id
+                AND o.next_attempt_at IS NOT NULL
+                AND o.next_attempt_at <= :now
+                AND (o.lease_until IS NULL OR o.lease_until < :now)
+              ORDER BY o.next_attempt_at
+              LIMIT GREATEST(LEAST(:cap - COALESCE(r.n, 0), :offer), 0)
+          ) c
+          WHERE m.merchant_id IS NOT NULL
+      ),
+      picked AS (
+          SELECT ARRAY(SELECT id FROM candidates
+                       ORDER BY slot, next_attempt_at, id LIMIT :offer) AS ids
+      ),
+      due AS (
+          SELECT o.id, o.lease_token AS expired_token
+          FROM orders o
+          WHERE o.id = ANY ((SELECT ids FROM picked)::uuid[])
+            AND o.next_attempt_at <= :now
+            AND (o.lease_until IS NULL OR o.lease_until < :now)
+          ORDER BY array_position((SELECT ids FROM picked)::uuid[], o.id)
+          LIMIT :limit
+          FOR UPDATE SKIP LOCKED
+      )
+      UPDATE orders o
+      SET lease_token = gen_random_uuid(), lease_until = :leaseUntil
+      FROM due
+      WHERE o.id = due.id
+      RETURNING o.*, due.expired_token IS NOT NULL AS recovered
+      """;
+
+  /**
+   * Leases up to {@code limit} due orders with no share per merchant: {@link #claimDue(Instant,
+   * Duration, int, int, Map)} with no cap and nothing running.
    */
   public List<Claim> claimDue(Instant now, Duration lease, int limit) {
-    return jdbc.sql(
-            """
-            WITH due AS (
-                SELECT id, lease_token AS expired_token
-                FROM orders
-                WHERE next_attempt_at <= :now
-                  AND (lease_until IS NULL OR lease_until < :now)
-                ORDER BY next_attempt_at
-                LIMIT :limit
-                FOR UPDATE SKIP LOCKED
-            )
-            UPDATE orders o
-            SET lease_token = gen_random_uuid(), lease_until = :leaseUntil
-            FROM due
-            WHERE o.id = due.id
-            RETURNING o.*, due.expired_token IS NOT NULL AS recovered
-            """)
+    return claimDue(now, lease, limit, Integer.MAX_VALUE, Map.of());
+  }
+
+  /**
+   * Leases up to {@code limit} due orders, sharing them between merchants. {@code running} is how
+   * many orders of each merchant the caller already has in flight; no merchant is given more than
+   * {@code merchantCap} less that, and the batch goes first to the merchants with the fewest in
+   * flight, so a merchant with a backlog of thousands takes turns with one that has a single order
+   * waiting. Within a merchant, the oldest due order goes first.
+   *
+   * <p>The query walks the distinct merchants with live orders one index probe at a time (a loose
+   * index scan over {@code orders_merchant_due}), then reads each merchant's oldest due orders from
+   * the same index. The best twice-the-batch of those, in turn order, are then locked by primary
+   * key: the planner can't know how many candidates the per-merchant limits allow, and joining them
+   * back to {@code orders} would let it hash every due order instead. So the cost grows with the
+   * number of merchants that have live orders, not with the size of anyone's backlog. Offering
+   * twice the batch lets two instances polling at once both fill their batch: {@code SKIP LOCKED}
+   * passes over the rows the other one is taking. The lease (not the row lock) is what protects an
+   * order while its step runs, because no transaction stays open across an external call.
+   */
+  public List<Claim> claimDue(
+      Instant now, Duration lease, int limit, int merchantCap, Map<String, Integer> running) {
+    if (limit < 1 || merchantCap < 1) {
+      throw new IllegalArgumentException("limit and merchant cap must be at least 1");
+    }
+    String[] merchants = running.keySet().toArray(String[]::new);
+    Integer[] counts = new Integer[merchants.length];
+    for (int i = 0; i < merchants.length; i++) {
+      counts[i] = Math.max(0, running.get(merchants[i]));
+    }
+    return jdbc.sql(CLAIM_DUE)
         .param("now", ts(now))
         .param("leaseUntil", ts(now.plus(lease)))
         .param("limit", limit)
+        .param("cap", merchantCap)
+        .param("offer", Math.multiplyExact(limit, 2))
+        .param("merchants", merchants)
+        .param("counts", counts)
         .query(
             (rs, n) ->
                 new Claim(

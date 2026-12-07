@@ -8,6 +8,7 @@ import io.github.laiwf94.payflow.order.OrderTransitions;
 import io.github.laiwf94.payflow.order.OrderTransitions.Claimed;
 import io.github.laiwf94.payflow.order.StateChange;
 import io.github.laiwf94.payflow.payment.Payment;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Clock;
@@ -15,6 +16,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,6 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -51,6 +54,11 @@ import org.springframework.context.SmartLifecycle;
  * in-flight order finishes the step it is in and gives its lease back at the next step boundary,
  * and whatever is still mid-step when {@link SagaProperties#shutdownGrace()} runs out is handed
  * back the way a crash would leave it, only already expired: see {@link OrderRepository#abandon}.
+ *
+ * <p>Merchants share the worker. It counts each merchant's orders in flight, and every claim hands
+ * the free slots first to the merchants with the fewest, never letting one merchant past {@link
+ * SagaProperties#merchantMaxInFlight()}: a flash sale at one merchant, or a backlog of orders stuck
+ * on a slow provider, leaves the others room to run.
  */
 public class SagaWorker implements SmartLifecycle {
 
@@ -73,6 +81,19 @@ public class SagaWorker implements SmartLifecycle {
 
   /** Orders being processed right now, by id, with the lease token each holds. */
   private final Map<UUID, UUID> inFlight = new ConcurrentHashMap<>();
+
+  /**
+   * Orders claimed and not yet finished, by merchant. Only claims add to a count, and they come
+   * from one thread at a time, so a snapshot taken before a claim never undercounts: a merchant
+   * can't pass its cap. Entries stay once made; there is one per merchant with an API key.
+   */
+  private final Map<String, AtomicInteger> perMerchant = new ConcurrentHashMap<>();
+
+  /**
+   * Set when the dispatcher's last claim left a merchant at its cap, so that merchant's due orders
+   * may have been passed over: every order that finishes then wakes the dispatcher.
+   */
+  private volatile boolean capped;
 
   private boolean woken;
   private volatile boolean running;
@@ -120,13 +141,79 @@ public class SagaWorker implements SmartLifecycle {
    * step.
    */
   public int runOnce() {
-    List<Claimed> claims =
-        transitions.claimDue(clock.instant(), props.lease(), props.batchSize(), crash);
+    List<Claimed> claims = claim(props.batchSize(), runningByMerchant());
     if (!claims.isEmpty()) {
       crash.at("claimed");
     }
     claims.forEach(this::process);
     return claims.size();
+  }
+
+  /**
+   * Claims up to {@code limit} orders, sharing them between merchants given what each has {@code
+   * running}, and counts them in.
+   */
+  private List<Claimed> claim(int limit, Map<String, Integer> running) {
+    List<Claimed> claims =
+        transitions.claimDue(
+            clock.instant(), props.lease(), limit, props.merchantMaxInFlight(), running, crash);
+    for (Claimed c : claims) {
+      counter(c.claim().order().merchantId()).incrementAndGet();
+    }
+    return claims;
+  }
+
+  /** The merchants a claim left at their cap, counting from {@code running} before it. */
+  private List<String> atCap(Map<String, Integer> running, List<Claimed> claims) {
+    Map<String, Integer> after = new HashMap<>(running);
+    claims.forEach(c -> after.merge(c.claim().order().merchantId(), 1, Integer::sum));
+    List<String> full = new ArrayList<>();
+    after.forEach(
+        (merchant, n) -> {
+          if (n >= props.merchantMaxInFlight()) {
+            full.add(merchant);
+          }
+        });
+    return full;
+  }
+
+  /** Each merchant's orders in flight on this worker, leaving out those with none. */
+  Map<String, Integer> runningByMerchant() {
+    Map<String, Integer> running = new HashMap<>();
+    perMerchant.forEach(
+        (merchant, n) -> {
+          int v = n.get();
+          if (v > 0) {
+            running.put(merchant, v);
+          }
+        });
+    return running;
+  }
+
+  private AtomicInteger counter(String merchant) {
+    return perMerchant.computeIfAbsent(
+        merchant,
+        m -> {
+          AtomicInteger n = new AtomicInteger();
+          Gauge.builder("payflow.saga.in_flight", n, AtomicInteger::get)
+              .description("orders of one merchant this worker is processing")
+              .tag("merchant", m)
+              .register(meters);
+          return n;
+        });
+  }
+
+  /**
+   * Counts a finished order out. While the last claim left a merchant at its cap, that merchant may
+   * have orders the claim passed over, so the dispatcher is woken rather than left to its next
+   * poll. The count drops before the flag is read, and the dispatcher sets the flag before it reads
+   * the counts again, so between them one of the two sees the room.
+   */
+  private void finished(String merchant) {
+    counter(merchant).decrementAndGet();
+    if (capped) {
+      wakeUp();
+    }
   }
 
   /**
@@ -159,6 +246,7 @@ public class SagaWorker implements SmartLifecycle {
       }
     } finally {
       inFlight.remove(claim.order().id());
+      finished(claim.order().merchantId());
       MDC.remove("order_id");
       MDC.remove("correlation_id");
     }
@@ -397,13 +485,16 @@ public class SagaWorker implements SmartLifecycle {
     while (running) {
       try {
         int free = Math.min(permits.availablePermits(), props.batchSize());
-        List<Claimed> claims =
-            free == 0
-                ? List.of()
-                : transitions.claimDue(clock.instant(), props.lease(), free, crash);
+        Map<String, Integer> before = runningByMerchant();
+        List<Claimed> claims = free == 0 ? List.of() : claim(free, before);
+        List<String> full = atCap(before, claims);
+        capped = !full.isEmpty();
         // A claim that lands after stop() began is handed straight back by process().
         claims.forEach(this::submit);
-        if (claims.size() < free || free == 0) {
+        // An order of a capped merchant that finished before the flag was set woke nobody.
+        boolean roomAgain =
+            full.stream().anyMatch(m -> counter(m).get() < props.merchantMaxInFlight());
+        if (free == 0 || (claims.size() < free && !roomAgain)) {
           awaitSignal();
         }
       } catch (InterruptedException e) {
@@ -442,6 +533,7 @@ public class SagaWorker implements SmartLifecycle {
     } catch (RejectedExecutionException e) {
       // stop() gave up waiting for this poll and shut the executor down under it.
       permits.release();
+      finished(c.claim().order().merchantId());
       handBack(c.claim().order(), c.claim().leaseToken(), c.claim().recovered());
     }
   }

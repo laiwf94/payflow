@@ -670,18 +670,63 @@ change in one place.
 
 ### Claiming orders
 
-A dispatcher thread runs
+A dispatcher thread leases due orders in batches with one statement, which in outline is
 
 ```sql
-WITH due AS (
+WITH RECURSIVE merchants AS (     -- every merchant with live orders, one index probe each
+  ...),
+candidates AS (                    -- each merchant's oldest due, unleased orders
+  SELECT c.id, running(m) + row_number() OVER (PARTITION BY m ORDER BY next_attempt_at) AS slot
+  FROM merchants m CROSS JOIN LATERAL (
+    SELECT id, next_attempt_at FROM orders
+    WHERE merchant_id = m AND next_attempt_at <= :now
+      AND (lease_until IS NULL OR lease_until < :now)
+    ORDER BY next_attempt_at LIMIT least(:cap - running(m), 2 * :limit)) c),
+picked AS (                        -- the first 2 * :limit in turn order
+  SELECT ARRAY(SELECT id FROM candidates ORDER BY slot, next_attempt_at LIMIT 2 * :limit) AS ids),
+due AS (
   SELECT id, lease_token AS expired_token FROM orders
-  WHERE next_attempt_at <= :now AND (lease_until IS NULL OR lease_until < :now)
-  ORDER BY next_attempt_at LIMIT :limit
+  WHERE id = ANY (picked.ids) AND <still due and unleased>
+  ORDER BY array_position(picked.ids, id) LIMIT :limit
   FOR UPDATE SKIP LOCKED)
 UPDATE orders o SET lease_token = gen_random_uuid(), lease_until = :now + :lease
 FROM due WHERE o.id = due.id
 RETURNING o.*, due.expired_token IS NOT NULL AS recovered
 ```
+
+where `running(m)` is how many of merchant `m`'s orders the polling worker already has in flight.
+A slot is the place an order would take in that merchant's in-flight count, and the batch is
+filled in slot order, so free capacity goes first to the merchants running the fewest orders and
+a merchant with ten thousand orders waiting takes turns with one that has a single order. Within
+a merchant the oldest due order goes first, so with one merchant this is the plain oldest-first
+claim. No merchant is offered more than `payflow.saga.merchant-max-in-flight` (by default three
+quarters of the 256) less what it is running: even when the slots fill with one merchant's orders
+stuck on a slow provider, a quarter stays for everyone else. Setting the cap to `max-in-flight`
+turns it off and keeps the fair order. Like the API rate limit, the counts and the cap are per
+instance.
+
+The worker counts a merchant's orders in when it claims them and out when their thread finishes,
+and shows them as the gauge `payflow.saga.in_flight` by merchant. Only the dispatcher claims, so
+the counts it sends never undercount and a merchant can't pass its cap. A merchant at its cap
+may have orders the claim passed over, so while the last claim left any merchant at its cap,
+every order that finishes wakes the dispatcher instead of leaving it to the next poll. The
+dispatcher raises that flag and then reads the counts again, so an order that finished just
+before the flag went up is not missed either. `SagaWorkerTest` found that race with a minute-long
+poll: without the second look, a merchant whose orders all finished between the claim's snapshot
+and its count waited out the poll.
+
+The cost of a poll follows the number of merchants with live orders, not the size of anyone's
+backlog. `merchants` is a loose index scan: a recursive query that finds the next merchant id
+after the last with one probe of `orders_merchant_due (merchant_id, next_attempt_at)`, and each
+merchant's candidates are a range scan of the same index stopping after its share. The chosen
+ids are then locked by primary key from an array rather than by joining the candidates back to
+`orders`: the planner can't know how few rows the per-merchant limits let through, and with a
+join it would hash every due order. `OrderRepositoryTest` checks the plan on 20,000 due orders:
+the merchant walk and each merchant's slice are scans of `orders_merchant_due` bounded by the
+merchant, the lock is a primary key lookup, and nothing scans the whole due range. Twice the
+batch is offered, so two instances polling at once both fill their batches: `SKIP LOCKED` passes
+over the rows the other is taking, and a row the other has just leased fails the recheck of
+`lease_until` once it is locked.
 
 `SKIP LOCKED` lets any number of workers poll the same table without waiting on each other's
 rows. The row lock lasts only for this statement; what protects an order while its step runs is
@@ -1645,6 +1690,7 @@ response without the other fails the build.
 | Re-authorization lead | 1 day before the authorization lapses, once per order; 0 is off, and it must be shorter than the lifetime | `payflow.holds.reauthorize-before` |
 | Wait for in-flight steps at shutdown | 5 s | `payflow.saga.shutdown-grace` |
 | Orders claimed per poll / in flight | 64 / 256 | `payflow.saga.batch-size`, `max-in-flight` |
+| One merchant's orders in flight | three quarters of `max-in-flight` (192), 1 to `max-in-flight` | `payflow.saga.merchant-max-in-flight` |
 | Backoff | 200 ms base, 30 s cap, full jitter | `payflow.saga.backoff-*` |
 | Forward step limit | 8 attempts or 2 min | `payflow.saga.max-attempts`, `step-timeout` |
 | Delay before resolving an unknown outcome | 2 s | `payflow.saga.unknown-outcome-delay` |
