@@ -129,7 +129,7 @@ class RateLimitFilterTest {
                 "tight", new RateLimitProperties.Merchant(null, 1)));
     assertThat(props.defaults()).isEqualTo(new RateLimiter.Limit(200, 400));
     assertThat(props.overrides(keys))
-        .containsExactlyEntriesOf(
+        .isEqualTo(
             Map.of(
                 "globex", new RateLimiter.Limit(5, 400),
                 "tight", new RateLimiter.Limit(200, 1)));
