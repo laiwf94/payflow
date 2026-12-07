@@ -26,6 +26,10 @@
 # settings), runs.jsonl (one line per run), result.json (both, plus the median and spread per
 # rate) and the k6 summaries and application log. bench/summarize.py prints the table.
 #
+# The API's per-merchant rate limit is raised out of the way (RATE_LIMIT_RATE and
+# RATE_LIMIT_BURST, both 1,000,000 here): this measures the saga, and every order comes from one
+# merchant at up to 2,000 a second, ten times the default limit.
+#
 # Needs docker, k6, jq, python3 and a JDK 25.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -121,6 +125,7 @@ HEAP=${HEAP:-2g}
 PAYFLOW_DB_URL=jdbc:postgresql://127.0.0.1:$PG_PORT/payflow PAYFLOW_DB_PASSWORD=bench \
 PAYFLOW_DB_POOL=$DB_POOL PAYFLOW_KAFKA_BOOTSTRAP=127.0.0.1:$KAFKA_PORT PAYFLOW_API_KEYS="acme:$HASH" \
 PAYFLOW_PORT=$API_PORT PAYFLOW_MANAGEMENT_PORT=$((API_PORT + 1)) \
+PAYFLOW_RATE_LIMIT_RATE=${RATE_LIMIT_RATE:-1000000} PAYFLOW_RATE_LIMIT_BURST=${RATE_LIMIT_BURST:-1000000} \
   java -Xmx"$HEAP" -jar build/libs/payflow.jar \
   --logging.level.io.github.laiwf94.payflow=WARN \
   > "$OUT/app.log" 2>&1 &

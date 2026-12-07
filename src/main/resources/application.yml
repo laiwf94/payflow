@@ -68,6 +68,13 @@ payflow:
   # open). Every instance needs the same list. Unset means a random per-process key, and those
   # secrets are unreadable after a restart.
   secret-keys: ${PAYFLOW_SECRET_KEYS:}
+  rate-limit:
+    # A token bucket per merchant on each instance: up to burst requests at once, refilling at
+    # rate a second. Over it, a request is 429 rate_limited with Retry-After. A merchant's own
+    # limit goes under merchants, e.g. PAYFLOW_RATE_LIMIT_MERCHANTS_ACME_RATE=50.
+    enabled: ${PAYFLOW_RATE_LIMIT_ENABLED:true}
+    rate: ${PAYFLOW_RATE_LIMIT_RATE:200}
+    burst: ${PAYFLOW_RATE_LIMIT_BURST:400}
   routing:
     # The payment provider a tender goes to when no rule in payflow.routing.rules matches it:
     # primary (payflow.dependencies.payment) or secondary (payflow.dependencies.secondary).

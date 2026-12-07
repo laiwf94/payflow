@@ -20,14 +20,33 @@ info:
     | 404 | `not_found` | No such endpoint. |
     | 405 | `method_not_allowed` | The endpoint exists, but not with this method. |
     | 406 | `not_acceptable` | The `Accept` header rules out `application/json`. |
+    | 429 | `rate_limited` | The merchant has used up its request rate; see below. Safe to retry with the same key after `Retry-After`. |
     | 500 | `internal` | An unexpected failure. Safe to retry with the same key. |
     | 503 | `unavailable` | The database is unreachable. Safe to retry with the same key. |
 
     Every response carries `X-Request-Id`: the caller's own if it sent a plain one, otherwise a
     fresh one. It is also the `request_id` of an error and follows the order into its events.
+
+    Each merchant's requests are limited by a token bucket on every instance: up to a burst at
+    once, refilling at a steady rate (by default 400 and 200 a second). Every authenticated
+    response, the 429 included, carries the headers in the top-level `x-headers`:
+    `RateLimit-Limit` (the bucket's size), `RateLimit-Remaining` (requests left in it) and
+    `RateLimit-Reset` (seconds until it is full again). A `429 rate_limited` also carries
+    `Retry-After`, the seconds until the next request can get through. A request refused this
+    way did nothing and stored nothing, so it can be sent again unchanged, with the same
+    `Idempotency-Key`.
   license:
     name: MIT
-x-error-codes: [not_found, method_not_allowed, not_acceptable, internal, unavailable]
+x-error-codes: [not_found, method_not_allowed, not_acceptable, rate_limited, internal, unavailable]
+x-headers:
+  RateLimit-Limit:
+    $ref: '#/components/headers/RateLimitLimit'
+  RateLimit-Remaining:
+    $ref: '#/components/headers/RateLimitRemaining'
+  RateLimit-Reset:
+    $ref: '#/components/headers/RateLimitReset'
+  Retry-After:
+    $ref: '#/components/headers/RetryAfter'
 servers:
   - url: http://localhost:8080
 security:
@@ -879,6 +898,29 @@ components:
       schema:
         type: string
         enum: ['true']
+    RateLimitLimit:
+      required: true
+      description: The merchant's bucket size, the most requests it can make at once.
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]{0,6}$'
+    RateLimitRemaining:
+      required: true
+      description: Requests left in the merchant's bucket after this one.
+      schema:
+        type: string
+        pattern: '^(0|[1-9][0-9]{0,6})$'
+    RateLimitReset:
+      required: true
+      description: Seconds until the merchant's bucket is full again.
+      schema:
+        type: string
+        pattern: '^(0|[1-9][0-9]{0,9})$'
+    RetryAfter:
+      description: On a `429 rate_limited` only. Seconds until the next request can get through.
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]{0,9}$'
   responses:
     InvalidArgument:
       description: The request is malformed or a field is invalid (`invalid_argument`).
@@ -1935,7 +1977,8 @@ components:
                  order_not_refundable,
                  order_reference_in_use, refund_exceeds_captured, refund_exceeds_purchased,
                  webhook_endpoint_limit_reached, idempotency_key_in_use, payload_too_large,
-                 unsupported_media_type, idempotency_key_reused, internal, unavailable]
+                 unsupported_media_type, idempotency_key_reused, rate_limited, internal,
+                 unavailable]
             message:
               type: string
             request_id:

@@ -85,6 +85,13 @@ public final class ApiKeys {
     return Optional.ofNullable(match);
   }
 
+  /** The merchants that have a key. */
+  public java.util.Set<String> merchants() {
+    java.util.Set<String> out = new java.util.TreeSet<>();
+    entries.forEach(e -> out.add(e.merchant));
+    return java.util.Collections.unmodifiableSet(out);
+  }
+
   public static String hash(String key) {
     return HexFormat.of().formatHex(sha256(key));
   }

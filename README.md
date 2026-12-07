@@ -123,6 +123,14 @@ shows `payment.reauthorized_at` and writes `order.payment_reauthorized`. An orde
 the end fails as `authorization_expired`, as does one whose hold the issuer dropped early, with
 nothing taken and the stock released.
 
+Each merchant's requests are rate limited on each instance: a token bucket of
+`PAYFLOW_RATE_LIMIT_BURST` (400) requests that refills at `PAYFLOW_RATE_LIMIT_RATE` (200) a
+second. Over it, a request is `429 rate_limited` with `Retry-After`, and has done nothing, so it
+can be sent again with the same `Idempotency-Key`. Every authenticated response shows the quota in
+`RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. One merchant's own limit is
+`PAYFLOW_RATE_LIMIT_MERCHANTS_<ID>_RATE` and `_BURST`; refusals are counted in
+`payflow_api_rate_limited_total` by merchant.
+
 Webhooks are only sent to public addresses: a URL whose host is, or resolves to, a loopback,
 private, link-local, metadata or CGNAT address is refused at registration and on every send. For
 a development stack whose merchant server is on a private network, list that network in
@@ -222,7 +230,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 `not_acceptable` 406, `order_not_cancellable` / `order_not_capturable` / `order_not_refundable` /
 `order_reference_in_use` / `refund_exceeds_captured` / `refund_exceeds_purchased` /
 `webhook_endpoint_limit_reached` / `idempotency_key_in_use` 409, `payload_too_large` 413, `unsupported_media_type` 415,
-`idempotency_key_reused` 422, `internal` 500, `unavailable` 503. Another merchant's order is a
+`idempotency_key_reused` 422, `rate_limited` 429, `internal` 500, `unavailable` 503. Another merchant's order is a
 404, the same as a missing one, and so is another merchant's webhook endpoint. openapi.yaml lists the codes each response can carry.
 
 ## Test suite

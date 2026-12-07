@@ -523,6 +523,45 @@ class OpenApiContractTest {
         "caller-chosen.id_1");
   }
 
+  /**
+   * A merchant over its rate gets the documented 429 on any route, with Retry-After and its quota,
+   * and the refused request leaves nothing behind: no order and no claimed idempotency key.
+   */
+  @Test
+  void aMerchantOverItsRateIsRefusedWithRetryAfterAndNothingIsStored() {
+    Api tight = new Api(port, TestKeys.TIGHT);
+    // "tight" holds one token that comes back after 1,000 s, and the context may be shared with
+    // tests that already took it: the first request may pass, every later one is refused.
+    tight.get("/v1/orders");
+    Api.Response listed = tight.get("/v1/orders");
+    crossCutting(listed, "rate_limited");
+    assertThat(listed.header("RateLimit-Limit")).isEqualTo("1");
+    assertThat(listed.header("RateLimit-Remaining")).isEqualTo("0");
+    assertThat(Long.parseLong(listed.header("Retry-After"))).isBetween(1L, 1000L);
+    assertThat(Long.parseLong(listed.header("RateLimit-Reset"))).isBetween(1L, 1000L);
+
+    Api.Response created =
+        tight.post("/v1/orders", Api.orderBody(), "Idempotency-Key", "tight-create");
+    crossCutting(created, "rate_limited");
+    crossCutting(tight.get("/v1/no-such-thing"), "rate_limited");
+    assertThat(
+            jdbc.sql("SELECT count(*) FROM idempotency_keys WHERE merchant_id = 'tight'")
+                .query(Long.class)
+                .single())
+        .isZero();
+    assertThat(
+            jdbc.sql("SELECT count(*) FROM orders WHERE merchant_id = 'tight'")
+                .query(Long.class)
+                .single())
+        .isZero();
+
+    // Another merchant's bucket is its own.
+    Api.Response other = api.get("/v1/orders");
+    record("GET /v1/orders", other);
+    assertThat(other.header("RateLimit-Limit")).isEqualTo("1000000");
+    assertThat(other.header("Retry-After")).isNull();
+  }
+
   @Test
   @SuppressWarnings("unchecked")
   void theSpecListsExactlyTheEventTypesAnEndpointCanSubscribeTo() {
@@ -650,6 +689,38 @@ class OpenApiContractTest {
     assertThat(validator.validate(r.json(), Map.of("$ref", "#/components/schemas/Error")))
         .isEmpty();
     assertThat(r.json().path("error").path("request_id").asString()).isEqualTo(id);
+    rateLimitHeaders(expectedCode, r);
+  }
+
+  /**
+   * The rate limit headers the top-level {@code x-headers} promises: on every authenticated
+   * response, valid against their schemas, with {@code Retry-After} on a 429 and nowhere else.
+   * Authentication runs before the limit, so a 401 has none.
+   */
+  @SuppressWarnings("unchecked")
+  private void rateLimitHeaders(String what, Api.Response r) {
+    Map<String, Object> promised = (Map<String, Object>) spec.get("x-headers");
+    var json = new tools.jackson.databind.ObjectMapper();
+    promised.forEach(
+        (name, h) -> {
+          Map<String, Object> header = resolved(h);
+          String value = r.header(name);
+          if (r.status() == 401) {
+            assertThat(value).as(what + " 401 has no " + name).isNull();
+            return;
+          }
+          boolean retryAfter = name.equals("Retry-After");
+          if (retryAfter ? r.status() == 429 : Boolean.TRUE.equals(header.get("required"))) {
+            assertThat(value).as(what + " sends " + name).isNotNull();
+          } else {
+            assertThat(value).as(what + " has no " + name).isNull();
+          }
+          if (value != null) {
+            assertThat(validator.validate(json.valueToTree(value), header.get("schema")))
+                .as(what + " " + name)
+                .isEmpty();
+          }
+        });
   }
 
   /** Headers the API sets on purpose; each one on a response must be documented there. */
@@ -700,6 +771,8 @@ class OpenApiContractTest {
                 .isEmpty();
           }
         });
+
+    rateLimitHeaders(what, r);
 
     if (r.status() >= 400) {
       String code = r.errorCode();

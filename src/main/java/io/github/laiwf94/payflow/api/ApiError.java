@@ -29,6 +29,7 @@ public enum ApiError {
   PAYLOAD_TOO_LARGE(413, "payload_too_large"),
   UNSUPPORTED_MEDIA_TYPE(415, "unsupported_media_type"),
   IDEMPOTENCY_KEY_REUSED(422, "idempotency_key_reused"),
+  RATE_LIMITED(429, "rate_limited"),
   INTERNAL(500, "internal"),
   UNAVAILABLE(503, "unavailable");
 

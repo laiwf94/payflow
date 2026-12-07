@@ -25,6 +25,12 @@ notes on GitHub link here.
 
 ### Added
 
+- Per-merchant API rate limits (#29): a token bucket per merchant on each instance, by default
+  bursts of 400 refilling at 200 requests a second (`PAYFLOW_RATE_LIMIT_RATE`, `_BURST`, and
+  `PAYFLOW_RATE_LIMIT_MERCHANTS_<ID>_*` for one merchant). Over it a request is the new
+  cross-cutting `429 rate_limited` with `Retry-After`; it does nothing and stores no idempotency
+  key. Every authenticated response carries `RateLimit-Limit`, `RateLimit-Remaining` and
+  `RateLimit-Reset`. Refusals are counted in `payflow.api.rate_limited` by merchant.
 - Split tender on `POST /v1/orders` (#27): `tenders`, 1-16 of `payment_method` and `amount`,
   instead of `payment_method`. The amounts must add up to the total in the order's currency, or
   the order is `400 invalid_argument` and nothing is written. Tenders are authorized in the order

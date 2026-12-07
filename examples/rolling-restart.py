@@ -118,6 +118,7 @@ class Stats:
         self.lock = threading.Lock()
         self.failovers = 0
         self.replays = 0
+        self.throttled = 0
         self.served = {name: 0 for name in INSTANCES}
 
     def add(self, **kw: int) -> None:
@@ -143,6 +144,12 @@ def call(prefer: str, method: str, path: str, key: str, body: dict | None = None
         name = names[attempt % 2]
         try:
             status, h, parsed = http(method, INSTANCES[name] + path, key, body, headers)
+            # 429: this merchant's rate limit on that instance. Nothing was done, so the same
+            # request goes again once Retry-After has passed.
+            if status == 429:
+                STATS.add(throttled=1)
+                time.sleep(min(float(h.get("Retry-After", "1")), 5.0))
+                continue
             # 503: the instance is draining or its database pool is closing. Anything else is
             # the answer.
             if status != 503:
@@ -443,7 +450,8 @@ def main() -> int:
     log(f"paging took {paging_end - paging_start:.1f} s; the restart finished "
         f"{paging_end - restart.finished_at:.1f} s before the last page")
     log(f"live load created {len(live.created)} orders during the restart; requests failed over "
-        f"{STATS.failovers} times, {STATS.replays} creates were replays; served {STATS.served}")
+        f"{STATS.failovers} times, {STATS.replays} creates were replays, {STATS.throttled} requests"
+        f" were rate limited and retried; served {STATS.served}")
 
     everything = seeded + live.created
     deadline = time.monotonic() + SETTLE_TIMEOUT

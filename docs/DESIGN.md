@@ -1558,12 +1558,13 @@ key for at least the 24 hours a key is kept, or a replay of an answer sealed wit
 Every error, from a filter or from a controller, is
 `{"error":{"code","message","request_id"}}`, and the code comes from one enum, `ApiError`, which
 pairs each code with its status. A filter or handler can't invent a code: it has to name one of
-eighteen. The exception handler sets the content type rather than negotiating it, so even a 406
+twenty. The exception handler sets the content type rather than negotiating it, so even a 406
 for an `Accept` that rules out JSON gets the JSON body.
 
 openapi.yaml lists, on every error response, the codes it can carry (`x-error-codes`), and the
-five that can happen on any request (unknown path, wrong method, unacceptable `Accept`, internal
-error, database unreachable) once at the top. `OpenApiContractTest` holds the two to each other
+six that can happen on any request (unknown path, wrong method, unacceptable `Accept`, rate
+limited, internal error, database unreachable) once at the top, with the rate limit headers every
+authenticated response carries (`x-headers`). `OpenApiContractTest` holds the two to each other
 in both directions: the codes in the spec are exactly `ApiError`'s, each under the status
 `ApiError` gives it; every (operation, status, code) the spec documents is produced by a real
 request; and every response a request produces is documented, with a body that validates and the
@@ -1627,6 +1628,7 @@ response without the other fails the build.
 | Webhook lease / shutdown grace | 60 s / 3 s | `payflow.webhooks.lease`, `shutdown-grace` |
 | Secret sealing keys | 32 bytes each, ids of 1-32 `a-z 0-9 _ -` | `payflow.secret-keys`, `SecretBox` |
 | Idempotency lock timeout / retention | 60 s / 24 h | `payflow.idempotency.*` |
+| API requests per merchant per instance | bursts of 400, refilling at 200 a second; 0.001-1,000,000 a second, bursts of 1-1,000,000 | `payflow.rate-limit.*`, `RateLimiter` |
 | `X-Request-Id` accepted | 1-64 of `A-Z a-z 0-9 . _ -`, else replaced | `RequestIds` |
 | API key length | 256 characters | `ApiKeys` |
 | Merchant id | 1-64 of `a-z 0-9 _ -` | `ApiKeys`, `orders_merchant_format` |
@@ -1667,6 +1669,35 @@ such as bcrypt: the keys have 256 bits of entropy, so there is nothing to brute-
 hash on every request would cost CPU for nothing. A presented key is hashed once and compared with
 every configured hash using `MessageDigest.isEqual`, without stopping at a match, so the timing
 reveals neither which merchant matched nor how much of a hash did.
+
+### Rate limits
+
+`RateLimitFilter` runs right after authentication, so it knows the merchant, and before the body
+is read or an idempotency key claimed, so a refused request costs a hash and a compare-and-set
+and leaves nothing behind. Each merchant has a token bucket (`RateLimiter`): `burst` tokens when
+full, refilling at `rate` a second, one token per request. It is kept as the generic cell rate
+algorithm, which is the same bucket written as one number: the instant the bucket would be empty
+if nothing else arrived. A request moves that instant one interval (`1/rate`) later with a
+compare-and-set, unless that would put it more than `burst` intervals ahead of now, in which case
+the request is refused and the overshoot is its `Retry-After`. There is no refill thread and no
+lock, the state is eight bytes per merchant, and the merchants are bounded by the configured keys,
+so the metric's `merchant` tag is too. Time is `System.nanoTime`, so a wall clock step neither
+fills nor drains a bucket.
+
+Every request that passes authentication gets `RateLimit-Limit` (the bucket size),
+`RateLimit-Remaining` and `RateLimit-Reset` (seconds until full), in the three-header form of the
+IETF RateLimit header draft. A refusal is `429 rate_limited` with `Retry-After` in whole seconds,
+rounded up, and counts in `payflow.api.rate_limited` by merchant.
+
+The buckets are per instance and in memory. n instances behind a balancer give a merchant up to
+n times its limit, and a restart refills its buckets. That is the price of a check that costs no
+round trip: the limit is there to keep one merchant from crowding out the others on an instance,
+which is what an instance-local bucket does, not to meter a contract. The defaults (200 a second,
+bursts of 400) sit well above what one checkout flow needs and well below what one instance
+serves; `payflow.rate-limit.merchants.<id>` sets a merchant's own, and naming a merchant without
+a key fails at startup. Tests run with the default out of the way and a merchant `tight` at one
+request per 1,000 s, so `OpenApiContractTest` sees a real 429 on any route, its headers against the
+spec, and that it left no order and no idempotency key.
 
 ### Authorization
 

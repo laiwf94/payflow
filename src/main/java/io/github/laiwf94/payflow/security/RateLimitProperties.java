@@ -1,0 +1,56 @@
+package io.github.laiwf94.payflow.security;
+
+import java.util.Map;
+import java.util.TreeMap;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
+
+/**
+ * The merchant API's rate limit ({@code payflow.rate-limit.*}); see {@link RateLimiter}.
+ *
+ * @param enabled whether requests are limited at all
+ * @param rate requests a second each merchant may make, on average, to one instance
+ * @param burst requests a merchant may make at once after being idle
+ * @param merchants limits for particular merchants, by merchant id; a missing rate or burst is the
+ *     default one
+ */
+@ConfigurationProperties("payflow.rate-limit")
+public record RateLimitProperties(
+    @DefaultValue("true") boolean enabled,
+    @DefaultValue("200") double rate,
+    @DefaultValue("400") int burst,
+    Map<String, Merchant> merchants) {
+
+  /** A merchant's own limit; either part may be left out. */
+  public record Merchant(Double rate, Integer burst) {}
+
+  public RateLimitProperties {
+    merchants = merchants == null ? Map.of() : Map.copyOf(merchants);
+  }
+
+  /** The default limit. */
+  public RateLimiter.Limit defaults() {
+    return new RateLimiter.Limit(rate, burst);
+  }
+
+  /**
+   * Each merchant's own limit, checked against the merchants that have API keys.
+   *
+   * @throws IllegalArgumentException for a merchant without a key, or a rate or burst out of range
+   */
+  public Map<String, RateLimiter.Limit> overrides(ApiKeys keys) {
+    Map<String, RateLimiter.Limit> out = new TreeMap<>();
+    merchants.forEach(
+        (id, m) -> {
+          if (!keys.merchants().contains(id)) {
+            throw new IllegalArgumentException(
+                "payflow.rate-limit.merchants." + id + " names a merchant with no API key");
+          }
+          out.put(
+              id,
+              new RateLimiter.Limit(
+                  m.rate() == null ? rate : m.rate(), m.burst() == null ? burst : m.burst()));
+        });
+    return out;
+  }
+}
