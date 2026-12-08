@@ -37,6 +37,13 @@ notes on GitHub link here.
   default three quarters of `max-in-flight`). The gauge `payflow.saga.in_flight` counts them by
   merchant. Migration V40 replaces the `orders_due` index with `orders_merchant_due`
   `(merchant_id, next_attempt_at)`, built concurrently.
+- Provider bulkheads (#29): each dependency allows `payflow.dependencies.<name>.max-concurrent-calls`
+  calls in flight per instance (default 128, half the saga worker). A call over it is not sent;
+  the order is deferred, unleased, for about one average call to that dependency (at least
+  `busy-retry-delay`, 50 ms, with jitter) without spending an attempt or growing its backoff, and
+  a forward step still blocked at its 2-minute timeout is compensated. Refunds defer the same way.
+  New metrics: `payflow.dependency.in_flight`, `payflow.dependency.bulkhead.rejected`,
+  `payflow.saga.deferrals` and `payflow.refunds.deferrals`.
 - Split tender on `POST /v1/orders` (#27): `tenders`, 1-16 of `payment_method` and `amount`,
   instead of `payment_method`. The amounts must add up to the total in the order's currency, or
   the order is `400 invalid_argument` and nothing is written. Tenders are authorized in the order

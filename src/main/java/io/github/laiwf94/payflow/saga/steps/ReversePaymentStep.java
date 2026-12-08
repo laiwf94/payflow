@@ -73,6 +73,9 @@ class ReversePaymentStep implements SagaStep {
     Payment t = next.get();
     CallResult<List<PaymentInfo>> found =
         providers.get(t.provider()).findByReference(t.providerReference());
+    if (found instanceof CallResult.Throttled<?> busy) {
+      return new StepOutcome.Defer(busy.reason(), busy.retryAfter());
+    }
     if (!(found instanceof CallResult.Success<List<PaymentInfo>> s)) {
       return new StepOutcome.Retry("payment lookup failed: " + found);
     }
@@ -147,6 +150,9 @@ class ReversePaymentStep implements SagaStep {
   }
 
   private StepOutcome notDone(CallResult<?> r) {
+    if (r instanceof CallResult.Throttled<?> busy) {
+      return new StepOutcome.Defer(busy.reason(), busy.retryAfter());
+    }
     if (r instanceof CallResult.Unknown<?>) {
       unknown.seen("reverse");
       return new StepOutcome.Retry("reversal outcome unknown", props.unknownOutcomeDelay());

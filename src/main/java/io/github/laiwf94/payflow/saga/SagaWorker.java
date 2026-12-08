@@ -303,6 +303,7 @@ public class SagaWorker implements SmartLifecycle {
           move(held, token, f.compensateTo(), f.fields(), f.tenders(), f.code(), f.message());
       case StepOutcome.Progress p -> progress(held, token, p);
       case StepOutcome.Retry r -> retry(held, token, r);
+      case StepOutcome.Defer d -> defer(held, token, d);
       case StepOutcome.Await a -> await(held, token, a);
     };
   }
@@ -374,14 +375,7 @@ public class SagaWorker implements SmartLifecycle {
         && (next >= props.maxAttempts()
             || !now.isBefore(order.stepStartedAt().plus(props.stepTimeout())))) {
       log.warn("{} gave up after {} attempts: {}", state, next, r.reason());
-      return move(
-          held,
-          token,
-          state.compensation(),
-          StepOutcome.Fields.NONE,
-          List.of(),
-          "step_timeout",
-          stepName(state) + " did not succeed in time: " + r.reason());
+      return timedOut(held, token, r.reason());
     }
     Duration delay = backoff.delay(order.attempt());
     if (delay.compareTo(r.minDelay()) < 0) {
@@ -397,6 +391,46 @@ public class SagaWorker implements SmartLifecycle {
         order,
         token,
         StateChange.to(state).attempt(next).nextAttemptAt(now.plus(delay)).build(),
+        List.of(),
+        now,
+        crash);
+    crash.at("committed:" + state);
+    return null;
+  }
+
+  /** Compensates a forward step that ran out of attempts or time. */
+  private Held timedOut(Held held, UUID token, String reason) {
+    OrderState state = held.order().state();
+    return move(
+        held,
+        token,
+        state.compensation(),
+        StepOutcome.Fields.NONE,
+        List.of(),
+        "step_timeout",
+        stepName(state) + " did not succeed in time: " + reason);
+  }
+
+  /**
+   * Puts the order back to run the same step after {@code d.delay()}, giving the lease back. The
+   * attempt count stays as it is, so a deferral neither spends an attempt nor grows the backoff,
+   * and an order that had an attempt in doubt is still resumed as one. A forward step past its
+   * timeout is compensated instead, as after a retry.
+   */
+  private Held defer(Held held, UUID token, StepOutcome.Defer d) {
+    Order order = held.order();
+    Instant now = clock.instant();
+    OrderState state = order.state();
+    if (isForward(state) && !now.isBefore(order.stepStartedAt().plus(props.stepTimeout()))) {
+      log.warn("{} gave up after {} while deferred: {}", state, props.stepTimeout(), d.reason());
+      return timedOut(held, token, d.reason());
+    }
+    meters.counter("payflow.saga.deferrals", "state", state.name()).increment();
+    log.debug("{} deferred for {} ms: {}", state, d.delay().toMillis(), d.reason());
+    transitions.apply(
+        order,
+        token,
+        StateChange.to(state).attempt(order.attempt()).nextAttemptAt(now.plus(d.delay())).build(),
         List.of(),
         now,
         crash);

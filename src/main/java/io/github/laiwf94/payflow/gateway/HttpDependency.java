@@ -30,6 +30,10 @@ import tools.jackson.databind.ObjectMapper;
  * <p>The rules lean towards "unknown": only a failure that provably happened before the request
  * reached the other side (no connection, or an explicit 503/429) counts as transient. Anything
  * after the request was sent, including a 500, may have been applied.
+ *
+ * <p>Calls go through the dependency's {@link Bulkhead}: when as many calls as it allows are
+ * already in flight on this instance, the call is not sent and the answer is {@link
+ * CallResult.Throttled}.
  */
 final class HttpDependency {
 
@@ -48,6 +52,7 @@ final class HttpDependency {
   private final Supplier<String> apiKey;
   private final ObjectMapper json;
   private final RestClient client;
+  private final Bulkhead bulkhead;
 
   HttpDependency(
       String name,
@@ -56,8 +61,10 @@ final class HttpDependency {
       Duration connectTimeout,
       Duration readTimeout,
       RestClient.Builder builder,
-      ObjectMapper json) {
+      ObjectMapper json,
+      Bulkhead bulkhead) {
     this.name = name;
+    this.bulkhead = bulkhead;
     this.baseUrl = baseUrl;
     this.apiKey = apiKey;
     this.json = json;
@@ -83,6 +90,11 @@ final class HttpDependency {
       Answer<T> answer) {
     URI uri =
         path.apply(UriComponentsBuilder.fromUriString(baseUrl.get())).encode().build().toUri();
+    if (!bulkhead.tryAcquire()) {
+      return new CallResult.Throttled<>(
+          name + " has " + bulkhead.limit() + " calls in flight", bulkhead.retryDelay());
+    }
+    long started = System.nanoTime();
     try {
       RestClient.RequestBodySpec req =
           client
@@ -111,6 +123,8 @@ final class HttpDependency {
           true);
     } catch (ResourceAccessException e) {
       return classifyIo(e);
+    } finally {
+      bulkhead.release(System.nanoTime() - started);
     }
   }
 

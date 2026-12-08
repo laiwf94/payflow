@@ -37,6 +37,8 @@ class ReleaseInventoryStep implements SagaStep {
       case CallResult.Rejected<Boolean> r ->
           new StepOutcome.Retry("inventory refused the release: " + r.code());
       case CallResult.Transient<Boolean> t -> new StepOutcome.Retry(t.reason());
+      case CallResult.Throttled<Boolean> busy ->
+          new StepOutcome.Defer(busy.reason(), busy.retryAfter());
       case CallResult.Unknown<Boolean> u -> new StepOutcome.Retry(u.reason());
     };
   }

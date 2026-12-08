@@ -31,6 +31,9 @@ class CancelShipmentStep implements SagaStep {
   @Override
   public StepOutcome execute(Order order, boolean resumed) {
     CallResult<Optional<ShipmentInfo>> found = shipping.findByReference(order.id().toString());
+    if (found instanceof CallResult.Throttled<?> busy) {
+      return new StepOutcome.Defer(busy.reason(), busy.retryAfter());
+    }
     if (!(found instanceof CallResult.Success<Optional<ShipmentInfo>> s)) {
       return new StepOutcome.Retry("shipment lookup failed: " + found);
     }
@@ -45,6 +48,8 @@ class CancelShipmentStep implements SagaStep {
               ? new StepOutcome.Advance(OrderState.REVERSING_PAYMENT)
               : new StepOutcome.Retry("carrier refused the cancellation: " + r.code());
       case CallResult.Transient<ShipmentInfo> t -> new StepOutcome.Retry(t.reason());
+      case CallResult.Throttled<ShipmentInfo> busy ->
+          new StepOutcome.Defer(busy.reason(), busy.retryAfter());
       case CallResult.Unknown<ShipmentInfo> u -> new StepOutcome.Retry(u.reason());
     };
   }

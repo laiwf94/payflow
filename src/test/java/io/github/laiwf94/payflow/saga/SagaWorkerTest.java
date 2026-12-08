@@ -242,6 +242,117 @@ class SagaWorkerTest {
   }
 
   @Test
+  void aDeferralSpendsNoAttemptAndComesBackAfterItsDelay() {
+    AtomicInteger n = new AtomicInteger();
+    script.put(
+        INVENTORY_RESERVED,
+        (o, r) ->
+            n.incrementAndGet() <= 20
+                ? new StepOutcome.Defer("payment has 128 calls in flight", Duration.ofMillis(300))
+                : new StepOutcome.Advance(PAYMENT_AUTHORIZED, Fields.payment("p")));
+    Order o = insert();
+    // Three attempts would be spent long before the twentieth deferral.
+    SagaWorker w = worker(props(3, Duration.ofMinutes(2), false), CrashPoints.NONE);
+    for (int i = 0; i < 20; i++) {
+      assertThat(w.runOnce()).isOne();
+      Order deferred = load(o);
+      assertThat(deferred.state()).isEqualTo(INVENTORY_RESERVED);
+      assertThat(deferred.attempt()).isZero();
+      assertThat(deferred.nextAttemptAt())
+          .isBetween(clock.instant().plusMillis(299), clock.instant().plusMillis(300));
+      assertThat(w.runOnce()).as("not due before its delay").isZero();
+      clock.advance(Duration.ofMillis(300));
+    }
+    assertThat(w.runOnce()).isOne();
+    assertThat(load(o).state()).isEqualTo(COMPLETED);
+    assertThat(meters.counter("payflow.saga.deferrals", "state", "INVENTORY_RESERVED").count())
+        .isEqualTo(20);
+    assertThat(meters.find("payflow.saga.retries").counter()).isNull();
+    assertThat(calls)
+        .filteredOn(c -> c.contains("INVENTORY_RESERVED"))
+        .hasSize(21)
+        .allMatch(c -> c.endsWith(":false"), "nothing was attempted, so nothing is resumed");
+  }
+
+  @Test
+  void aDeferralKeepsAnAttemptInDoubtAndItsCount() {
+    AtomicInteger n = new AtomicInteger();
+    script.put(
+        PAYMENT_AUTHORIZED,
+        (o, r) ->
+            switch (n.incrementAndGet()) {
+              case 1 -> new StepOutcome.Retry("capture outcome unknown");
+              case 2, 3 -> new StepOutcome.Defer("payment busy", Duration.ofMillis(50));
+              default -> new StepOutcome.Advance(PAYMENT_CAPTURED, Fields.money(2500, 0));
+            });
+    Order o = insert();
+    SagaWorker w = worker();
+    for (int i = 0; i < 4; i++) {
+      w.runOnce();
+      if (i == 1 || i == 2) {
+        assertThat(load(o).attempt()).as("after deferral %d", i).isOne();
+      }
+      clock.advance(Duration.ofSeconds(10));
+    }
+    assertThat(load(o).state()).isEqualTo(COMPLETED);
+    assertThat(calls)
+        .filteredOn(c -> c.contains(":PAYMENT_AUTHORIZED:"))
+        .extracting(c -> c.substring(c.lastIndexOf(':') + 1))
+        .containsExactly("false", "true", "true", "true");
+  }
+
+  @Test
+  void aForwardStepDeferredPastItsTimeoutIsCompensated() {
+    script.put(
+        PENDING, (o, r) -> new StepOutcome.Defer("inventory has 4 calls in flight", Duration.ZERO));
+    Order o = insert();
+    SagaWorker w = worker(props(100, Duration.ofSeconds(30), false), CrashPoints.NONE);
+    w.runOnce();
+    clock.advance(Duration.ofSeconds(29));
+    w.runOnce();
+    assertThat(load(o).state()).isEqualTo(PENDING);
+    clock.advance(Duration.ofSeconds(2));
+    w.runOnce();
+    Order failed = load(o);
+    assertThat(failed.state()).isEqualTo(FAILED);
+    assertThat(failed.failureCode()).isEqualTo("step_timeout");
+    assertThat(failed.failureMessage())
+        .contains("inventory reservation")
+        .contains("inventory has 4 calls in flight");
+  }
+
+  @Test
+  void compensationsDeferPastAnyTimeout() {
+    AtomicInteger n = new AtomicInteger();
+    script.put(
+        PENDING, (o, r) -> new StepOutcome.Fail("out_of_stock", "sold out", RELEASING_INVENTORY));
+    script.put(
+        RELEASING_INVENTORY,
+        (o, r) ->
+            n.incrementAndGet() < 30
+                ? new StepOutcome.Defer("inventory busy", Duration.ofSeconds(1))
+                : new StepOutcome.Advance(FAILED));
+    Order o = insert();
+    SagaWorker w = worker(props(2, Duration.ofSeconds(1), false), CrashPoints.NONE);
+    for (int i = 0; i < 40 && !load(o).state().isTerminal(); i++) {
+      w.runOnce();
+      clock.advance(Duration.ofSeconds(5));
+    }
+    assertThat(load(o).state()).isEqualTo(FAILED);
+    assertThat(load(o).failureCode()).isEqualTo("out_of_stock");
+    assertThat(n).hasValue(30);
+  }
+
+  @Test
+  void aDeferralNeedsADelay() {
+    assertThatThrownBy(() -> new StepOutcome.Defer("x", Duration.ofMillis(-1)))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new StepOutcome.Defer("x", null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(new StepOutcome.Defer("x", Duration.ZERO).tenders()).isEmpty();
+  }
+
+  @Test
   void anAwaitingStepParksTheOrderUnleasedUntilItsDeadlineAndThenFailsIt() {
     Instant until = clock.instant().plus(Duration.ofHours(1));
     script.put(

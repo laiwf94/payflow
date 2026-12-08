@@ -235,6 +235,15 @@ public class RefundWorker implements SmartLifecycle {
           log.info("refund will retry in {} ms: {}", delay.toMillis(), r.reason());
         }
       }
+      case RefundOutcome.Defer d -> {
+        // Nothing was attempted, so the attempt count and its backoff stay where they were.
+        if (!refunds.retry(refund.id(), token, refund.attempt(), now.plus(d.delay()), now)) {
+          log.warn("lost the lease on a refund; another worker has it");
+          return;
+        }
+        meters.counter("payflow.refunds.deferrals").increment();
+        log.debug("refund deferred for {} ms: {}", d.delay().toMillis(), d.reason());
+      }
     }
   }
 

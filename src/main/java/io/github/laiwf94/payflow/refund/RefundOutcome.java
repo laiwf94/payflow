@@ -51,4 +51,10 @@ public sealed interface RefundOutcome {
       this(reason, Duration.ZERO);
     }
   }
+
+  /**
+   * The provider could not be called because a limit on calls to it was reached, so nothing was
+   * attempted: try again after {@code delay}, without counting an attempt.
+   */
+  record Defer(String reason, Duration delay) implements RefundOutcome {}
 }

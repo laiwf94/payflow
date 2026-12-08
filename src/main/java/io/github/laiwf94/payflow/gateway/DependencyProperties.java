@@ -21,16 +21,35 @@ public record DependencyProperties(
     @DefaultValue Endpoint shipping) {
 
   /**
-   * One dependency's address, credential and timeouts.
+   * One dependency's address, credential, timeouts and bulkhead.
    *
    * @param baseUrl absolute http(s) URL including any path prefix; blank for the simulator
    * @param apiKey bearer key; blank uses the in-process simulator's key
    * @param connectTimeout failing to connect within this is a transient failure
    * @param readTimeout no answer within this is an unknown outcome
+   * @param maxConcurrentCalls calls to this dependency in flight at once on one instance; a call
+   *     over it is not sent, and its step tries again shortly without spending an attempt. The
+   *     default, 128, is half the saga worker's 256 slots, so one slow dependency always leaves the
+   *     other half for orders that don't need it.
+   * @param busyRetryDelay the shortest wait before a call turned away by a full bulkhead is tried
+   *     again; the wait grows to the dependency's recent average call length when that is longer
    */
   public record Endpoint(
       @DefaultValue("") String baseUrl,
       @DefaultValue("") String apiKey,
       @DefaultValue("500ms") Duration connectTimeout,
-      @DefaultValue("2s") Duration readTimeout) {}
+      @DefaultValue("2s") Duration readTimeout,
+      @DefaultValue("128") int maxConcurrentCalls,
+      @DefaultValue("50ms") Duration busyRetryDelay) {
+
+    public Endpoint {
+      if (maxConcurrentCalls < 1 || maxConcurrentCalls > 10_000) {
+        throw new IllegalArgumentException("max concurrent calls must be 1-10000");
+      }
+      if (busyRetryDelay.compareTo(Duration.ofMillis(1)) < 0
+          || busyRetryDelay.compareTo(Duration.ofSeconds(10)) > 0) {
+        throw new IllegalArgumentException("busy retry delay must be 1 ms to 10 s");
+      }
+    }
+  }
 }

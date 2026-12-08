@@ -38,6 +38,8 @@ class ReserveInventoryStep implements SagaStep {
               r.message(),
               OrderState.RELEASING_INVENTORY);
       case CallResult.Transient<String> t -> new StepOutcome.Retry(t.reason());
+      case CallResult.Throttled<String> busy ->
+          new StepOutcome.Defer(busy.reason(), busy.retryAfter());
       case CallResult.Unknown<String> u -> new StepOutcome.Retry(u.reason());
     };
   }

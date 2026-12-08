@@ -87,6 +87,9 @@ class ReauthorizeStep {
     if (resumed) {
       CallResult<List<PaymentInfo>> found =
           providers.get(t.provider()).findByReference(t.providerReference());
+      if (found instanceof CallResult.Throttled<?> busy) {
+        return new StepOutcome.Defer(busy.reason(), busy.retryAfter());
+      }
       if (!(found instanceof CallResult.Success<List<PaymentInfo>> s)) {
         return new StepOutcome.Retry(
             "payment lookup failed: " + found, props.unknownOutcomeDelay());
@@ -117,6 +120,8 @@ class ReauthorizeStep {
       case CallResult.Rejected<PaymentInfo> r ->
           EXPIRED.equals(r.code()) ? lapsed() : refused(r.code());
       case CallResult.Transient<PaymentInfo> t2 -> new StepOutcome.Retry(t2.reason());
+      case CallResult.Throttled<PaymentInfo> busy ->
+          new StepOutcome.Defer(busy.reason(), busy.retryAfter());
       case CallResult.Unknown<PaymentInfo> u -> {
         unknown.seen("reauthorize");
         yield new StepOutcome.Retry(u.reason(), props.unknownOutcomeDelay());

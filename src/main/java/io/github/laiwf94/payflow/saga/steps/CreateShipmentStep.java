@@ -40,6 +40,8 @@ class CreateShipmentStep implements SagaStep {
               "carrier refused the shipment: " + r.code(),
               OrderState.CANCELLING_SHIPMENT);
       case CallResult.Transient<ShipmentInfo> t -> new StepOutcome.Retry(t.reason());
+      case CallResult.Throttled<ShipmentInfo> busy ->
+          new StepOutcome.Defer(busy.reason(), busy.retryAfter());
       case CallResult.Unknown<ShipmentInfo> u -> new StepOutcome.Retry(u.reason());
     };
   }

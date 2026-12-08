@@ -765,6 +765,39 @@ sooner than a plain exponential schedule would allow. A step can ask for a
 minimum delay; after an unknown outcome it asks for two seconds, so the provider has time to
 finish before we ask what happened.
 
+### Bulkheads
+
+A step calls its dependency on the worker's own thread, so a provider that answers slowly holds
+each order that reaches it for up to the read timeout. Before bulkheads, one provider taking
+two seconds to answer soon had all 256 of the worker's slots waiting on it, and orders that only
+needed inventory or the other provider queued behind them.
+
+Each dependency now has a semaphore of `max-concurrent-calls` permits per instance
+(`payflow.dependencies.<name>.max-concurrent-calls`, default 128, half the worker). `HttpDependency`
+takes one before sending and gives it back when the call ends, however it ends. A call that finds
+none free is not sent and nothing waits for a permit: waiting would still hold the worker slot the
+bulkhead exists to protect. The adapter answers `CallResult.Throttled` with a delay, and the step
+turns that into `StepOutcome.Defer` (a refund attempt into `RefundOutcome.Defer`).
+
+A deferral is not a retry. The order goes back unleased, due again after the delay, with its
+attempt count unchanged, so a busy provider never spends an order's 8 attempts, the retry backoff
+does not grow, and an order that had an attempt in doubt is still resumed as one and looks before
+acting. The step timeout still applies: a forward step that stays blocked for its 2 minutes is
+compensated with `step_timeout`, as one that kept failing would be. Compensations and refunds
+defer for as long as it takes.
+
+The delay is the recent average length of a call to that dependency (a running average, 1/8
+weight on the newest call), but at least `busy-retry-delay` (50 ms), times a random factor from 1
+to 2. A permit frees up when a call ends, so asking again sooner than a call takes is wasted work:
+each deferral is a claim and a write. Against a provider answering in 2 s, an order waiting for a
+permit comes back every 2-4 s instead of every 50-100 ms, and the jitter spreads out the orders
+that were turned away together.
+
+`payflow_dependency_in_flight` shows each dependency's calls in flight,
+`payflow_dependency_bulkhead_rejected_total` the calls turned away, and
+`payflow_saga_deferrals_total` and `payflow_refunds_deferrals_total` what the workers did about
+them. The bulkhead, like the merchant cap and the rate limit, is per instance.
+
 ### Deadlines
 
 A forward step that has not succeeded after 8 attempts or 2 minutes gives up and
@@ -1622,6 +1655,7 @@ response without the other fails the build.
 | Failure | Effect | Recovery |
 |---|---|---|
 | Provider returns 503 or refuses connections | Step retries with backoff | Automatic; after 8 attempts or 2 min the order is compensated |
+| Provider slow, its bulkhead full | Calls over `max-concurrent-calls` are not sent; the step is deferred for about one average call, spending no attempt | Automatic as calls finish; other dependencies are unaffected; a forward step still blocked after 2 min is compensated |
 | Provider applies a call and the answer is lost | Step retries after at least 2 s | Lookup by reference finds the result; no second charge |
 | Card declined, out of stock, address refused | Step fails | Compensation from that step; order ends `FAILED` with the reason |
 | Compensation keeps failing | Order stays in the compensating state | Retries forever, capped at 30 s apart; error log after 10 attempts |
@@ -1695,6 +1729,7 @@ response without the other fails the build.
 | Forward step limit | 8 attempts or 2 min | `payflow.saga.max-attempts`, `step-timeout` |
 | Delay before resolving an unknown outcome | 2 s | `payflow.saga.unknown-outcome-delay` |
 | Dependency connect / read timeout | 500 ms / 2 s | `payflow.dependencies.*` |
+| Dependency calls in flight per instance / shortest busy delay | 128 each, 1-10,000 / 50 ms, 1 ms-10 s, growing to the average call | `payflow.dependencies.*.max-concurrent-calls`, `busy-retry-delay` |
 | Routing rules / rule id | 100 / 1-64 of `a-z 0-9 _ -`, starting with a letter | `Router.MAX_RULES`, `payments_routing_rule_format` |
 | Outbox batch / send timeout / retention | 100 orders / 10 s / 7 days | `payflow.outbox.*` |
 | Outbox partitions ahead / lock wait | 3 days / 200 ms | `payflow.outbox.partitions-ahead`, `partition-lock-timeout` |

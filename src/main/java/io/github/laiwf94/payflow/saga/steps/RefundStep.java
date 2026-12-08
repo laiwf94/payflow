@@ -92,6 +92,9 @@ public class RefundStep implements RefundAttempt {
     String reference = refund.id().toString();
     CallResult<List<RefundInfo>> found =
         providers.get(share.provider()).findRefunds(share.providerPaymentId());
+    if (found instanceof CallResult.Throttled<?> busy) {
+      return new RefundOutcome.Defer(busy.reason(), busy.retryAfter());
+    }
     if (!(found instanceof CallResult.Success<List<RefundInfo>> s)) {
       return new RefundOutcome.Retry("refund lookup failed: " + found);
     }
@@ -115,6 +118,8 @@ public class RefundStep implements RefundAttempt {
       case CallResult.Rejected<RefundInfo> r ->
           RefundOutcome.ShareSettled.refused(share.paymentId(), r.code(), r.message());
       case CallResult.Transient<RefundInfo> t -> new RefundOutcome.Retry(t.reason());
+      case CallResult.Throttled<RefundInfo> busy ->
+          new RefundOutcome.Defer(busy.reason(), busy.retryAfter());
       case CallResult.Unknown<RefundInfo> u -> {
         unknown.seen("refund");
         yield new RefundOutcome.Retry(u.reason(), props.unknownOutcomeDelay());
@@ -207,6 +212,8 @@ public class RefundStep implements RefundAttempt {
         yield new RefundOutcome.Retry("inventory refused the restock: " + r.code());
       }
       case CallResult.Transient<String> t -> new RefundOutcome.Retry("restock: " + t.reason());
+      case CallResult.Throttled<String> busy ->
+          new RefundOutcome.Defer(busy.reason(), busy.retryAfter());
       case CallResult.Unknown<String> u -> new RefundOutcome.Retry("restock: " + u.reason());
     };
   }

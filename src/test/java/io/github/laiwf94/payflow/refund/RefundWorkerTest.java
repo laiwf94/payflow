@@ -427,6 +427,51 @@ class RefundWorkerTest {
   }
 
   @Test
+  void aBusyProviderDefersTheRefundWithoutSpendingAnAttempt() {
+    Order o = completed();
+    java.util.concurrent.atomic.AtomicInteger busy =
+        new java.util.concurrent.atomic.AtomicInteger();
+    List<Boolean> resumed = new ArrayList<>();
+    SimpleMeterRegistry meters = new SimpleMeterRegistry();
+    RefundWorker w =
+        new RefundWorker(
+            refunds,
+            orders,
+            transitions,
+            (refund, order, wasResumed) -> {
+              resumed.add(wasResumed);
+              return busy.incrementAndGet() <= 3
+                  ? new RefundOutcome.Defer(
+                      "payment has 128 calls in flight", Duration.ofMillis(80))
+                  : step.execute(refund, order, wasResumed);
+            },
+            props,
+            AllocationPolicy.REVERSE_ORDER,
+            clock,
+            new Backoff(Duration.ofMillis(10), Duration.ofMillis(100), new SplittableRandom(1)),
+            CrashPoints.NONE,
+            meters);
+    Refund r = service.create("acme", o.id(), 2500, List.of());
+    for (int i = 0; i < 3; i++) {
+      assertThat(w.runOnce()).isOne();
+      Refund deferred = refund(r);
+      assertThat(deferred.state()).isEqualTo(RefundState.PENDING);
+      assertThat(deferred.attempt()).isZero();
+      assertThat(deferred.nextAttemptAt())
+          .isBetween(clock.instant().plusMillis(79), clock.instant().plusMillis(80));
+      assertThat(w.runOnce()).as("not due before its delay").isZero();
+      clock.advance(Duration.ofMillis(80));
+    }
+    assertThat(w.runOnce()).isOne();
+    assertThat(refund(r).state()).isEqualTo(RefundState.SUCCEEDED);
+    // Three deferrals, then the share and the pass that settles the refund; none of them resumed.
+    assertThat(resumed).containsExactly(false, false, false, false, false);
+    assertThat(meters.counter("payflow.refunds.deferrals").count()).isEqualTo(3);
+    assertThat(meters.find("payflow.refunds.retries").counter()).isNull();
+    assertThat(providerRefunds(o)).isEqualTo(1);
+  }
+
+  @Test
   void aWorkerThatDiesAfterTheProviderRefundedIsResumedWithoutRefundingTwice() {
     // Without the provider's deduplication, only the lookup stands between a resume and a
     // second refund.

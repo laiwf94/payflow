@@ -64,6 +64,26 @@ public sealed interface StepOutcome {
   }
 
   /**
+   * The step could not call a dependency because a limit on calls to it was reached, so nothing was
+   * attempted: run the step again after {@code delay}. Unlike a retry it does not count as an
+   * attempt and the delay is not the retry backoff, so a provider that is merely busy never uses up
+   * an order's attempts; the step timeout still applies, so a forward step that stays blocked for
+   * all of it is compensated like one that kept failing.
+   */
+  record Defer(String reason, Duration delay) implements StepOutcome {
+    public Defer {
+      if (delay == null || delay.isNegative()) {
+        throw new IllegalArgumentException("a deferral needs a delay of zero or more");
+      }
+    }
+
+    @Override
+    public List<Payment> tenders() {
+      return List.of();
+    }
+  }
+
+  /**
    * The step can't succeed (declined, out of stock). Undo from {@code compensateTo}, recording
    * {@code fields} and {@code tenders}: what the step learned before it failed, such as the tender
    * that was declined.
