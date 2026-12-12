@@ -32,7 +32,10 @@ public record DependencyProperties(
    *     default, 128, is half the saga worker's 256 slots, so one slow dependency always leaves the
    *     other half for orders that don't need it.
    * @param busyRetryDelay the shortest wait before a call turned away by a full bulkhead is tried
-   *     again; the wait grows to the dependency's recent average call length when that is longer
+   *     again; the wait grows to the dependency's recent average call length when that is longer.
+   *     It is also the shortest pause a {@code Retry-After} can ask for.
+   * @param maxRetryAfter the longest pause a 429 or 503 with {@code Retry-After} can put on calls
+   *     to this dependency; a longer ask is cut to this
    */
   public record Endpoint(
       @DefaultValue("") String baseUrl,
@@ -40,7 +43,8 @@ public record DependencyProperties(
       @DefaultValue("500ms") Duration connectTimeout,
       @DefaultValue("2s") Duration readTimeout,
       @DefaultValue("128") int maxConcurrentCalls,
-      @DefaultValue("50ms") Duration busyRetryDelay) {
+      @DefaultValue("50ms") Duration busyRetryDelay,
+      @DefaultValue("60s") Duration maxRetryAfter) {
 
     public Endpoint {
       if (maxConcurrentCalls < 1 || maxConcurrentCalls > 10_000) {
@@ -49,6 +53,10 @@ public record DependencyProperties(
       if (busyRetryDelay.compareTo(Duration.ofMillis(1)) < 0
           || busyRetryDelay.compareTo(Duration.ofSeconds(10)) > 0) {
         throw new IllegalArgumentException("busy retry delay must be 1 ms to 10 s");
+      }
+      if (maxRetryAfter.compareTo(Duration.ofSeconds(1)) < 0
+          || maxRetryAfter.compareTo(Duration.ofHours(1)) > 0) {
+        throw new IllegalArgumentException("max retry after must be 1 s to 1 h");
       }
     }
   }

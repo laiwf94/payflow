@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sun.net.httpserver.HttpServer;
 import io.github.laiwf94.payflow.money.Money;
 import io.github.laiwf94.payflow.sim.SimulatorKey;
+import io.github.laiwf94.payflow.support.MutableClock;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -13,6 +14,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -38,6 +40,8 @@ class HttpDependencyTest {
   private final AtomicReference<Integer> status = new AtomicReference<>(200);
   private final AtomicReference<String> body = new AtomicReference<>("{}");
   private final AtomicReference<String> seenAuth = new AtomicReference<>();
+  private final AtomicReference<String> retryAfter = new AtomicReference<>();
+  private final MutableClock clock = new MutableClock(Instant.parse("2026-12-14T09:00:00Z"));
   private final AtomicInteger requests = new AtomicInteger();
   private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
@@ -50,6 +54,10 @@ class HttpDependencyTest {
           requests.incrementAndGet();
           seenAuth.set(ex.getRequestHeaders().getFirst("Authorization"));
           byte[] b = body.get().getBytes(StandardCharsets.UTF_8);
+          String wait = retryAfter.get();
+          if (wait != null) {
+            ex.getResponseHeaders().add("Retry-After", wait);
+          }
           ex.sendResponseHeaders(status.get(), b.length == 0 ? -1 : b.length);
           if (b.length > 0) {
             ex.getResponseBody().write(b);
@@ -76,7 +84,14 @@ class HttpDependencyTest {
             Duration.ofMillis(500),
             RestClient.builder(),
             new ObjectMapper(),
-            new Bulkhead("payment", 4, Duration.ofMillis(20), meters)));
+            new Bulkhead("payment", 4, Duration.ofMillis(20), meters),
+            pause("payment"),
+            clock));
+  }
+
+  /** A pause of 50 ms to 60 s on {@link #clock}. */
+  private ProviderPause pause(String name) {
+    return new ProviderPause(name, Duration.ofMillis(50), Duration.ofSeconds(60), clock, meters);
   }
 
   private String base() {
@@ -180,7 +195,9 @@ class HttpDependencyTest {
         Duration.ofSeconds(5),
         RestClient.builder(),
         new ObjectMapper(),
-        new Bulkhead(name, limit, Duration.ofMillis(20), meters));
+        new Bulkhead(name, limit, Duration.ofMillis(20), meters),
+        pause(name),
+        clock);
   }
 
   private double inFlight(String name) {
@@ -278,9 +295,152 @@ class HttpDependencyTest {
         .allMatch(c -> c.count() == 0);
   }
 
+  private double pauseRejected(String name) {
+    return meters
+        .get("payflow.dependency.pause.rejected")
+        .tag("dependency", name)
+        .counter()
+        .count();
+  }
+
+  private double pauseLeft(String name) {
+    return meters.get("payflow.dependency.pause.remaining").tag("dependency", name).gauge().value();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"429", "503"})
+  void retryAfterInSecondsPausesEveryCallUntilItEnds(int code) {
+    HttpPaymentGateway g = gateway(base());
+    status.set(code);
+    retryAfter.set("5");
+    body.set("{\"error\":{\"code\":\"rate_limited\",\"message\":\"slow down\"}}");
+
+    CallResult<PaymentInfo> refused = g.capture("k", "pay_1", 1);
+    assertThat(refused).isInstanceOf(CallResult.Throttled.class);
+    CallResult.Throttled<PaymentInfo> t = (CallResult.Throttled<PaymentInfo>) refused;
+    assertThat(t.reason()).isEqualTo("payment returned " + code + " with Retry-After");
+    assertThat(t.retryAfter())
+        .as("the 5 s asked for, plus up to a quarter of it")
+        .isBetween(Duration.ofSeconds(5), Duration.ofMillis(6250));
+    assertThat(requests).hasValue(1);
+    assertThat(pauseLeft("payment")).isEqualTo(5.0);
+    assertThat(meters.get("payflow.dependency.retry_after").counter().count()).isOne();
+
+    // The provider is fine again, but it asked for 5 s: nothing is sent until they are up.
+    status.set(200);
+    retryAfter.set(null);
+    body.set("{\"id\":\"pay_1\",\"amount\":1,\"captured\":1,\"refunded\":0}");
+    clock.advance(Duration.ofSeconds(3));
+    CallResult<PaymentInfo> held = g.capture("k", "pay_1", 1);
+    assertThat(held).isInstanceOf(CallResult.Throttled.class);
+    CallResult.Throttled<PaymentInfo> h = (CallResult.Throttled<PaymentInfo>) held;
+    assertThat(h.reason()).isEqualTo("payment asked us to pause for 2000 ms");
+    assertThat(h.retryAfter()).isBetween(Duration.ofSeconds(2), Duration.ofMillis(2500));
+    assertThat(requests).as("not sent").hasValue(1);
+    assertThat(pauseRejected("payment")).isOne();
+    assertThat(inFlight("payment")).as("no permit taken while paused").isZero();
+
+    clock.advance(Duration.ofSeconds(2));
+    assertThat(g.capture("k", "pay_1", 1)).isInstanceOf(CallResult.Success.class);
+    assertThat(requests).hasValue(2);
+    assertThat(pauseLeft("payment")).isZero();
+  }
+
+  @Test
+  void retryAfterAsAnHttpDateCountsFromOurClock() {
+    HttpPaymentGateway g = gateway(base());
+    status.set(429);
+    // IMF-fixdate, 90 s after the clock.
+    retryAfter.set("Mon, 14 Dec 2026 09:01:30 GMT");
+    CallResult<PaymentInfo> r = g.capture("k", "p", 1);
+    assertThat(r).isInstanceOf(CallResult.Throttled.class);
+    assertThat(((CallResult.Throttled<PaymentInfo>) r).retryAfter())
+        .as("cut to max-retry-after, 60 s")
+        .isBetween(Duration.ofSeconds(60), Duration.ofSeconds(75));
+    clock.advance(Duration.ofSeconds(60));
+
+    // A date in the past is the shortest pause, the 50 ms floor.
+    retryAfter.set("Sunday, 06-Nov-94 08:49:37 GMT");
+    r = g.capture("k", "p", 1);
+    assertThat(((CallResult.Throttled<PaymentInfo>) r).retryAfter())
+        .isBetween(Duration.ofMillis(50), Duration.ofMillis(62));
+    clock.advance(Duration.ofMillis(50));
+
+    // asctime, 9.95 s after the clock, which is now at 09:01:00.050.
+    retryAfter.set("Mon Dec 14 09:01:10 2026");
+    r = g.capture("k", "p", 1);
+    assertThat(((CallResult.Throttled<PaymentInfo>) r).retryAfter())
+        .isBetween(Duration.ofMillis(9950), Duration.ofMillis(12_438));
+    assertThat(requests).hasValue(3);
+  }
+
+  @Test
+  void aLaterAnswerCanLengthenThePauseButNotShortenIt() {
+    ProviderPause p = pause("payment");
+    assertThat(p.pauseFor(Duration.ofSeconds(10))).isEqualTo(Duration.ofSeconds(10));
+    assertThat(p.pauseFor(Duration.ofSeconds(2))).isEqualTo(Duration.ofSeconds(10));
+    clock.advance(Duration.ofSeconds(1));
+    assertThat(p.pauseFor(Duration.ofSeconds(20))).isEqualTo(Duration.ofSeconds(20));
+    assertThat(p.pauseFor(Duration.ofHours(2))).as("capped").isEqualTo(Duration.ofSeconds(60));
+    assertThat(p.allows()).isFalse();
+    clock.advance(Duration.ofSeconds(60));
+    assertThat(p.allows()).isTrue();
+    assertThat(p.retryDelay()).isZero();
+    assertThatThrownBy(
+            () ->
+                new ProviderPause(
+                    "x", Duration.ZERO, Duration.ofSeconds(1), clock, new SimpleMeterRegistry()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(
+            () ->
+                new ProviderPause(
+                    "x",
+                    Duration.ofSeconds(2),
+                    Duration.ofSeconds(1),
+                    clock,
+                    new SimpleMeterRegistry()))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"429", "503"})
+  void withoutAReadableRetryAfterItIsTransientAndNothingPauses(int code) {
+    HttpPaymentGateway g = gateway(base());
+    status.set(code);
+    for (String bad : new String[] {"soon", "-5", "1.5", "Mon, 30 Feb 2026 00:00:00 GMT", " "}) {
+      retryAfter.set(bad);
+      assertThat(g.capture("k", "p", 1)).as(bad).isInstanceOf(CallResult.Transient.class);
+    }
+    retryAfter.set(null);
+    assertThat(g.capture("k", "p", 1)).isInstanceOf(CallResult.Transient.class);
+    assertThat(requests).as("every call was sent").hasValue(6);
+    assertThat(pauseLeft("payment")).isZero();
+  }
+
+  @Test
+  void anotherDependencyIsNotPaused() {
+    HttpPaymentGateway paused = gateway(base());
+    HttpPaymentGateway other = new HttpPaymentGateway(limited("other", base(), 4));
+    status.set(429);
+    retryAfter.set("30");
+    assertThat(paused.capture("k", "p", 1)).isInstanceOf(CallResult.Throttled.class);
+    status.set(200);
+    retryAfter.set(null);
+    body.set("{\"id\":\"p\",\"amount\":1,\"captured\":1,\"refunded\":0}");
+    assertThat(other.capture("k", "p", 1)).isInstanceOf(CallResult.Success.class);
+    assertThat(paused.capture("k", "p", 1)).isInstanceOf(CallResult.Throttled.class);
+    assertThat(pauseLeft("other")).isZero();
+  }
+
   private static DependencyProperties.Endpoint endpoint(String baseUrl, String apiKey) {
     return new DependencyProperties.Endpoint(
-        baseUrl, apiKey, Duration.ofSeconds(1), Duration.ofSeconds(1), 128, Duration.ofMillis(50));
+        baseUrl,
+        apiKey,
+        Duration.ofSeconds(1),
+        Duration.ofSeconds(1),
+        128,
+        Duration.ofMillis(50),
+        Duration.ofSeconds(60));
   }
 
   @Test
@@ -295,23 +455,46 @@ class HttpDependencyTest {
     assertThat(ep.baseUrl()).isEqualTo("http://pay.test");
     assertThat(ep.maxConcurrentCalls()).isEqualTo(128);
     assertThat(ep.busyRetryDelay()).isEqualTo(Duration.ofMillis(50));
+    assertThat(ep.maxRetryAfter()).isEqualTo(Duration.ofSeconds(60));
+    for (Duration bad : new Duration[] {Duration.ofMillis(999), Duration.ofMinutes(61)}) {
+      assertThatThrownBy(
+              () ->
+                  new DependencyProperties.Endpoint(
+                      "", "", Duration.ZERO, Duration.ZERO, 1, Duration.ofMillis(50), bad))
+          .as("%s", bad)
+          .isInstanceOf(IllegalArgumentException.class);
+    }
     for (int bad : new int[] {0, -1, 10_001}) {
       assertThatThrownBy(
               () ->
                   new DependencyProperties.Endpoint(
-                      "", "", Duration.ZERO, Duration.ZERO, bad, Duration.ofMillis(50)))
+                      "",
+                      "",
+                      Duration.ZERO,
+                      Duration.ZERO,
+                      bad,
+                      Duration.ofMillis(50),
+                      Duration.ofSeconds(60)))
           .as("%d calls", bad)
           .isInstanceOf(IllegalArgumentException.class);
     }
     for (Duration bad : new Duration[] {Duration.ZERO, Duration.ofSeconds(11)}) {
       assertThatThrownBy(
-              () -> new DependencyProperties.Endpoint("", "", Duration.ZERO, Duration.ZERO, 1, bad))
+              () ->
+                  new DependencyProperties.Endpoint(
+                      "", "", Duration.ZERO, Duration.ZERO, 1, bad, Duration.ofSeconds(60)))
           .as("%s", bad)
           .isInstanceOf(IllegalArgumentException.class);
     }
     assertThat(
             new DependencyProperties.Endpoint(
-                    "", "", Duration.ZERO, Duration.ZERO, 10_000, Duration.ofMillis(1))
+                    "",
+                    "",
+                    Duration.ZERO,
+                    Duration.ZERO,
+                    10_000,
+                    Duration.ofMillis(1),
+                    Duration.ofHours(1))
                 .maxConcurrentCalls())
         .isEqualTo(10_000);
   }
@@ -349,7 +532,8 @@ class HttpDependencyTest {
                     none,
                     RestClient.builder(),
                     new ObjectMapper(),
-                    meters))
+                    meters,
+                    clock))
         .hasMessageContaining("base-url is required");
     assertThatThrownBy(
             () ->
@@ -361,7 +545,8 @@ class HttpDependencyTest {
                     none,
                     RestClient.builder(),
                     new ObjectMapper(),
-                    meters))
+                    meters,
+                    clock))
         .hasMessageContaining("api-key is required");
     assertThat(
             GatewayConfig.dependency(
@@ -372,7 +557,8 @@ class HttpDependencyTest {
                 none,
                 RestClient.builder(),
                 new ObjectMapper(),
-                meters))
+                meters,
+                clock))
         .isNotNull();
     assertThatThrownBy(port::get).isInstanceOf(IllegalStateException.class);
   }

@@ -15,13 +15,18 @@ public sealed interface CallResult<T> {
   /** A definite no from the other side (declined, out of stock, invalid state). */
   record Rejected<T>(String code, String message) implements CallResult<T> {}
 
-  /** Definitely not applied: connection refused, 503, 429. Safe to retry as is. */
+  /**
+   * Definitely not applied: connection refused, or 503 or 429 without a {@code Retry-After}. Safe
+   * to retry as is.
+   */
   record Transient<T>(String reason) implements CallResult<T> {}
 
   /**
-   * Not sent, because a limit on calls to the other side was reached: this instance already had as
-   * many calls in flight to it as its bulkhead allows. Nothing was attempted, so the caller should
-   * try again after {@code retryAfter} without counting this as a failed attempt.
+   * Definitely not applied, because a limit on calls to the other side was reached. Either this
+   * instance already had as many calls in flight to it as its bulkhead allows, or the other side
+   * answered 429 or 503 with a {@code Retry-After}, or it did so earlier and that pause has not
+   * ended yet. In the first and last case the call was not even sent. Nothing was attempted, so the
+   * caller should try again after {@code retryAfter} without counting this as a failed attempt.
    */
   record Throttled<T>(String reason, Duration retryAfter) implements CallResult<T> {}
 

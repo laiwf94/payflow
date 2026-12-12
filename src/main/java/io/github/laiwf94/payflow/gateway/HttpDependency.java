@@ -6,8 +6,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.nio.channels.UnresolvedAddressException;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
@@ -34,6 +36,11 @@ import tools.jackson.databind.ObjectMapper;
  * <p>Calls go through the dependency's {@link Bulkhead}: when as many calls as it allows are
  * already in flight on this instance, the call is not sent and the answer is {@link
  * CallResult.Throttled}.
+ *
+ * <p>A 429 or 503 that carries a {@code Retry-After} is {@link CallResult.Throttled} too, not
+ * {@link CallResult.Transient}: the provider has said when to come back, so the caller waits that
+ * long without spending an attempt, and the dependency's {@link ProviderPause} stops every other
+ * call to it on this instance until then. Without the header it stays transient.
  */
 final class HttpDependency {
 
@@ -53,6 +60,8 @@ final class HttpDependency {
   private final ObjectMapper json;
   private final RestClient client;
   private final Bulkhead bulkhead;
+  private final ProviderPause pause;
+  private final Clock clock;
 
   HttpDependency(
       String name,
@@ -62,9 +71,13 @@ final class HttpDependency {
       Duration readTimeout,
       RestClient.Builder builder,
       ObjectMapper json,
-      Bulkhead bulkhead) {
+      Bulkhead bulkhead,
+      ProviderPause pause,
+      Clock clock) {
     this.name = name;
     this.bulkhead = bulkhead;
+    this.pause = pause;
+    this.clock = clock;
     this.baseUrl = baseUrl;
     this.apiKey = apiKey;
     this.json = json;
@@ -90,6 +103,11 @@ final class HttpDependency {
       Answer<T> answer) {
     URI uri =
         path.apply(UriComponentsBuilder.fromUriString(baseUrl.get())).encode().build().toUri();
+    if (!pause.allows()) {
+      return new CallResult.Throttled<>(
+          name + " asked us to pause for " + pause.remaining().toMillis() + " ms",
+          pause.retryDelay());
+    }
     if (!bulkhead.tryAcquire()) {
       return new CallResult.Throttled<>(
           name + " has " + bulkhead.limit() + " calls in flight", bulkhead.retryDelay());
@@ -118,7 +136,8 @@ final class HttpDependency {
               // Not read to the end, so we can't tell what it said: treat it as unanswered.
               return new CallResult.Unknown<>(name + " sent an oversized response");
             }
-            return classify(status, bytes, answer);
+            return classify(
+                status, response.getHeaders().getFirst(HttpHeaders.RETRY_AFTER), bytes, answer);
           },
           true);
     } catch (ResourceAccessException e) {
@@ -128,9 +147,25 @@ final class HttpDependency {
     }
   }
 
-  <T> CallResult<T> classify(int status, byte[] bytes, Answer<T> answer) {
+  <T> CallResult<T> classify(int status, String retryAfter, byte[] bytes, Answer<T> answer) {
     if (status == 429 || status == 503) {
-      return new CallResult.Transient<>(name + " returned " + status);
+      Optional<Duration> wait = RetryAfter.parse(retryAfter, clock.instant());
+      if (wait.isEmpty()) {
+        if (retryAfter != null) {
+          log.warn(
+              "{} returned {} with an unreadable Retry-After; retrying as usual", name, status);
+        }
+        return new CallResult.Transient<>(name + " returned " + status);
+      }
+      Duration paused = pause.pauseFor(wait.get());
+      log.info(
+          "{} returned {} asking for {} s; pausing calls to it for {} ms",
+          name,
+          status,
+          wait.get().toSeconds(),
+          paused.toMillis());
+      return new CallResult.Throttled<>(
+          name + " returned " + status + " with Retry-After", pause.retryDelay());
     }
     if (status == 401 || status == 403) {
       // Our credentials are wrong: retrying won't fix it, but failing the customer's order for

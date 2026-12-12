@@ -4,6 +4,7 @@ import io.github.laiwf94.payflow.api.ApiConfig;
 import io.github.laiwf94.payflow.sim.SimulatorKey;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.net.URI;
+import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -55,10 +56,19 @@ public class GatewayConfig {
       ObjectProvider<SimulatorKey> simKey,
       RestClient.Builder builder,
       ObjectMapper json,
-      MeterRegistry meters) {
+      MeterRegistry meters,
+      Clock clock) {
     return new HttpPaymentGateway(
         dependency(
-            "payment", "/sim/payments", props.payment(), port, simKey, builder, json, meters));
+            "payment",
+            "/sim/payments",
+            props.payment(),
+            port,
+            simKey,
+            builder,
+            json,
+            meters,
+            clock));
   }
 
   /**
@@ -73,7 +83,8 @@ public class GatewayConfig {
       ObjectProvider<SimulatorKey> simKey,
       RestClient.Builder builder,
       ObjectMapper json,
-      MeterRegistry meters) {
+      MeterRegistry meters,
+      Clock clock) {
     Map<String, PaymentGateway> byName = new LinkedHashMap<>();
     byName.put(PaymentProviders.PRIMARY, primary);
     if (!props.secondary().baseUrl().isBlank() || simKey.getIfAvailable() != null) {
@@ -88,7 +99,8 @@ public class GatewayConfig {
                   simKey,
                   builder,
                   json,
-                  meters)));
+                  meters,
+                  clock)));
     }
     return new PaymentProviders(byName);
   }
@@ -100,7 +112,8 @@ public class GatewayConfig {
       ObjectProvider<SimulatorKey> simKey,
       RestClient.Builder builder,
       ObjectMapper json,
-      MeterRegistry meters) {
+      MeterRegistry meters,
+      Clock clock) {
     return new HttpInventoryService(
         dependency(
             "inventory",
@@ -110,7 +123,8 @@ public class GatewayConfig {
             simKey,
             builder,
             json,
-            meters));
+            meters,
+            clock));
   }
 
   @Bean
@@ -120,7 +134,8 @@ public class GatewayConfig {
       ObjectProvider<SimulatorKey> simKey,
       RestClient.Builder builder,
       ObjectMapper json,
-      MeterRegistry meters) {
+      MeterRegistry meters,
+      Clock clock) {
     return new HttpShippingService(
         dependency(
             "shipping",
@@ -130,7 +145,8 @@ public class GatewayConfig {
             simKey,
             builder,
             json,
-            meters));
+            meters,
+            clock));
   }
 
   static HttpDependency dependency(
@@ -141,7 +157,8 @@ public class GatewayConfig {
       ObjectProvider<SimulatorKey> simKey,
       RestClient.Builder builder,
       ObjectMapper json,
-      MeterRegistry meters) {
+      MeterRegistry meters,
+      Clock clock) {
     SimulatorKey sk = simKey.getIfAvailable();
     Supplier<String> base;
     if (ep.baseUrl().isBlank()) {
@@ -178,7 +195,9 @@ public class GatewayConfig {
         ep.readTimeout(),
         builder,
         tolerant,
-        new Bulkhead(name, ep.maxConcurrentCalls(), ep.busyRetryDelay(), meters));
+        new Bulkhead(name, ep.maxConcurrentCalls(), ep.busyRetryDelay(), meters),
+        new ProviderPause(name, ep.busyRetryDelay(), ep.maxRetryAfter(), clock, meters),
+        clock);
   }
 
   /**

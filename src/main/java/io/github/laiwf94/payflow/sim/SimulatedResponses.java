@@ -3,6 +3,7 @@ package io.github.laiwf94.payflow.sim;
 import java.time.Duration;
 import java.util.Map;
 import java.util.function.Function;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 
 /** Turns a {@link Simulated} result into what the network would deliver. */
@@ -35,6 +36,10 @@ class SimulatedResponses {
       case Simulated.Answered<T> a -> onAnswer.apply(a.value());
       case Simulated.Unavailable<T> u ->
           ResponseEntity.status(503).body(errors.of(503, "unavailable", "try again later"));
+      case Simulated.Throttled<T> t ->
+          ResponseEntity.status(429)
+              .header(HttpHeaders.RETRY_AFTER, Long.toString(Simulated.RETRY_AFTER_SECONDS))
+              .body(errors.of(429, "rate_limited", "too many requests"));
       case Simulated.Unanswered<T> u -> {
         // Hold the connection past the caller's read timeout; by the time this returns the
         // caller has given up and can't tell whether the call was applied.

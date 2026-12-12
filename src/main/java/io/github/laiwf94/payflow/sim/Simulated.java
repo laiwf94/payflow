@@ -12,6 +12,12 @@ public sealed interface Simulated<T> {
 
   record Unavailable<T>(Duration latency) implements Simulated<T> {}
 
+  /** Refused for sending too much, with a {@code Retry-After} of {@link #RETRY_AFTER_SECONDS}. */
+  record Throttled<T>(Duration latency) implements Simulated<T> {}
+
+  /** The shortest wait a {@code Retry-After} in whole seconds can ask for. */
+  long RETRY_AFTER_SECONDS = 1;
+
   /**
    * The caller never gets an answer. {@code applied} is what the simulator did, or null if the
    * request was lost before it was applied; only the simulator's own ledger knows which.

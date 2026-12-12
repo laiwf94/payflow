@@ -49,6 +49,7 @@ public final class Faults {
     return switch (fault) {
       case OK -> new Simulated.Answered<>(effect.get(), plan.latency());
       case ERROR -> new Simulated.Unavailable<>(plan.latency());
+      case THROTTLED -> new Simulated.Throttled<>(plan.latency());
       case UNKNOWN_BEFORE -> new Simulated.Unanswered<>(null, plan.latency());
       case UNKNOWN_AFTER -> {
         T applied;

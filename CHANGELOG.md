@@ -44,6 +44,14 @@ notes on GitHub link here.
   a forward step still blocked at its 2-minute timeout is compensated. Refunds defer the same way.
   New metrics: `payflow.dependency.in_flight`, `payflow.dependency.bulkhead.rejected`,
   `payflow.saga.deferrals` and `payflow.refunds.deferrals`.
+- Provider `Retry-After` (#29): a 429 or 503 from a dependency with `Retry-After`, in seconds or as
+  an HTTP date in any of the three formats, pauses every call to that dependency on the instance
+  for that long, kept between `busy-retry-delay` and the new
+  `payflow.dependencies.<name>.max-retry-after` (default 60 s, 1 s to 1 h). Its orders defer like
+  they do for a full bulkhead, spending no attempt; other dependencies are not paused. New
+  metrics: `payflow.dependency.retry_after`, `payflow.dependency.pause.rejected` and
+  `payflow.dependency.pause.remaining`. The simulators take a scripted `throttled` fault that
+  answers 429 with `Retry-After: 1`.
 - Split tender on `POST /v1/orders` (#27): `tenders`, 1-16 of `payment_method` and `amount`,
   instead of `payment_method`. The amounts must add up to the total in the order's currency, or
   the order is `400 invalid_argument` and nothing is written. Tenders are authorized in the order

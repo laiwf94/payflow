@@ -798,6 +798,41 @@ that were turned away together.
 `payflow_saga_deferrals_total` and `payflow_refunds_deferrals_total` what the workers did about
 them. The bulkhead, like the merchant cap and the rate limit, is per instance.
 
+### When a provider asks us to slow down
+
+A provider that is rate limiting us answers 429, or 503 when it is overloaded, and often says how
+long to stay away in `Retry-After`. Before this, both were `Transient`: the step spent an attempt,
+backed off for 200 ms or so, and tried again, as did every other order reaching that provider in
+the meantime. Against a provider asking for 5 s that is hundreds of refused calls per instance,
+each one spending an attempt, until orders time out for no fault of the provider's.
+
+Now `HttpDependency` reads the header. `RetryAfter` accepts both forms RFC 9110 allows: a whole
+number of seconds, and an HTTP date in IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`) or either of
+the obsolete formats recipients must still read (RFC 850 with its two-digit year, which is put no
+more than 50 years ahead, and asctime). The day name is ignored; a date in the past means now. A
+date counts from our clock: a provider's clock that runs ahead makes the pause longer, which the
+cap bounds.
+
+A 429 or 503 with a readable `Retry-After` is `CallResult.Throttled`, the result a full bulkhead
+gives, so the step defers instead of retrying: no attempt spent, no backoff grown, an attempt in
+doubt still resumed. It also starts the dependency's `ProviderPause`. While that lasts, every call
+to the dependency from this instance is answered `Throttled` at once without being sent or taking
+a bulkhead permit. The pause is what was asked, kept between `busy-retry-delay` (50 ms, so
+`Retry-After: 0` can't spin) and `max-retry-after` (60 s, 1 s to 1 h, so a provider can't park
+orders for a day). A later answer can lengthen it but never shorten it. Orders turned away are told
+to come back when it ends plus up to a quarter of it again, so they don't all return in the same
+millisecond. Without the header, or with one that is neither form, a 429 or 503 is `Transient` as
+before: we only wait when told how long.
+
+The pause is per dependency, so a provider that is rate limiting us doesn't slow orders at the
+others, and per instance, like the bulkhead: each instance learns of it from one refused call. A
+forward step that stays paused for its 2-minute timeout is compensated as one blocked on a full
+bulkhead would be. The simulators answer 429 with `Retry-After: 1` for a scripted `throttled`
+fault. `payflow_dependency_retry_after_total` counts the answers that asked for a pause,
+`payflow_dependency_pause_rejected_total` the calls not sent because of one, and
+`payflow_dependency_pause_remaining_seconds` shows how long each dependency's pause still has to
+run.
+
 ### Deadlines
 
 A forward step that has not succeeded after 8 attempts or 2 minutes gives up and
@@ -1170,14 +1205,15 @@ re-authorized`. `examples/demo.sh` still passes on the default windows afterward
 
 ## When nobody knows what happened
 
-The HTTP adapters sort every call into four results, and the split between the last two is what
-the design rests on:
+The HTTP adapters sort every call into five results, and the split between transient and unknown
+is what the design rests on:
 
 | Result | When | What the saga does |
 |---|---|---|
 | Success | 2xx | Advance. |
 | Rejected | 4xx, including a 402 decline | Fail into the compensation, or for compensations retry and alert. |
-| Transient | connection refused, connect timeout, 503, 429, 401/403 | Retry; nothing happened. |
+| Transient | connection refused, connect timeout, 503 or 429 without `Retry-After`, 401/403 | Retry; nothing happened. |
+| Throttled | bulkhead full, 503 or 429 with `Retry-After`, or that provider's pause still running | Defer without spending an attempt; nothing happened. |
 | Unknown | read timeout, connection lost after sending, 500, 502, 504, 408 | Retry, and look first. |
 
 A 500 counts as unknown: the provider may have committed before failing. A 401 or 403 is our
@@ -1655,6 +1691,7 @@ response without the other fails the build.
 | Failure | Effect | Recovery |
 |---|---|---|
 | Provider returns 503 or refuses connections | Step retries with backoff | Automatic; after 8 attempts or 2 min the order is compensated |
+| Provider answers 429 or 503 with `Retry-After` | No call is sent to it from that instance for the time asked (50 ms to 60 s); its steps are deferred, spending no attempt | Automatic when the pause ends; other dependencies are unaffected; a forward step still paused after 2 min is compensated |
 | Provider slow, its bulkhead full | Calls over `max-concurrent-calls` are not sent; the step is deferred for about one average call, spending no attempt | Automatic as calls finish; other dependencies are unaffected; a forward step still blocked after 2 min is compensated |
 | Provider applies a call and the answer is lost | Step retries after at least 2 s | Lookup by reference finds the result; no second charge |
 | Card declined, out of stock, address refused | Step fails | Compensation from that step; order ends `FAILED` with the reason |
@@ -1730,6 +1767,7 @@ response without the other fails the build.
 | Delay before resolving an unknown outcome | 2 s | `payflow.saga.unknown-outcome-delay` |
 | Dependency connect / read timeout | 500 ms / 2 s | `payflow.dependencies.*` |
 | Dependency calls in flight per instance / shortest busy delay | 128 each, 1-10,000 / 50 ms, 1 ms-10 s, growing to the average call | `payflow.dependencies.*.max-concurrent-calls`, `busy-retry-delay` |
+| Longest pause a dependency's `Retry-After` can ask for | 60 s, 1 s-1 h | `payflow.dependencies.*.max-retry-after` |
 | Routing rules / rule id | 100 / 1-64 of `a-z 0-9 _ -`, starting with a letter | `Router.MAX_RULES`, `payments_routing_rule_format` |
 | Outbox batch / send timeout / retention | 100 orders / 10 s / 7 days | `payflow.outbox.*` |
 | Outbox partitions ahead / lock wait | 3 days / 200 ms | `payflow.outbox.partitions-ahead`, `partition-lock-timeout` |

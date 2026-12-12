@@ -17,6 +17,7 @@ import io.github.laiwf94.payflow.sim.PaymentProviderSimulator;
 import io.github.laiwf94.payflow.sim.ShippingSimulator;
 import io.github.laiwf94.payflow.sim.Simulated;
 import io.github.laiwf94.payflow.sim.SimulatorException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
@@ -42,6 +43,8 @@ final class DirectGateways {
     return switch (s) {
       case Simulated.Answered<S> a -> map.apply(a.value());
       case Simulated.Unavailable<S> u -> new CallResult.Transient<>("503");
+      case Simulated.Throttled<S> t ->
+          new CallResult.Throttled<>("429", Duration.ofSeconds(Simulated.RETRY_AFTER_SECONDS));
       case Simulated.Unanswered<S> u -> new CallResult.Unknown<>("no answer");
     };
   }
