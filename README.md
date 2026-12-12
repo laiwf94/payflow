@@ -298,6 +298,7 @@ $ ./gradlew check          # format, Error Prone, 912 tests, 90% line coverage f
 $ ./bench/run.sh           # end-to-end benchmark: 5 runs per rate, median and spread
 $ ./bench/compare.py A B   # diff two benchmark results, flagging what is beyond the noise
 $ ./bench/timers.sh        # 10,000 timers due in one second, three instances
+$ k6 run bench/noisy.js    # one scenario per merchant, optionally with a slow provider
 ```
 
 ## Load results
@@ -394,8 +395,9 @@ examples/demo.sh                  failure and split-tender scenarios against doc
 examples/rolling-restart.py       10,000 orders paged across two instances while both restart
 examples/holds.sh                 hold expiry across a kill, and re-authorization, against docker compose
 examples/holds.compose.yml        the short hold windows holds.sh runs with
-bench/                            k6 script, benchmark runner, summary and compare tools, the
-                                  committed baseline and the timer drain benchmark
+bench/                            k6 scripts (steady load, and per-merchant noisy load),
+                                  benchmark runner, summary and compare tools, the committed
+                                  baseline and the timer drain benchmark
 ```
 
 ## License
