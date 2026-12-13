@@ -301,6 +301,7 @@ $ ./bench/run.sh           # end-to-end benchmark: 5 runs per rate, median and s
 $ ./bench/compare.py A B   # diff two benchmark results, flagging what is beyond the noise
 $ ./bench/timers.sh        # 10,000 timers due in one second, three instances
 $ k6 run bench/noisy.js    # one scenario per merchant, optionally with a slow provider
+$ ./bench/noisy.sh         # quiet merchants alone, next to a noisy one, and with its provider slow
 ```
 
 ## Load results
@@ -361,6 +362,23 @@ Postgres, Redpanda and k6 together, the shared CPU sets the ceiling, not the dat
 That VM held about 175 orders/s with either build, below the baseline's 201/s on another VM of
 the same type, which is why the comparison reruns the old build on the same machine.
 
+`bench/noisy.sh` measures fairness on the same kind of VM, with the shipped limits: globex and
+initech send 20 orders/s each, alone, then next to acme offering 1,000/s, then with acme's
+provider answering 2 s late. Five 30 s runs of each, medians
+([bench/results/week7-noisy.md](bench/results/week7-noisy.md)):
+
+| Variant | acme created / refused per run | Quiet merchants' saga p50 | Saga p99 |
+|---|---|---|---|
+| Quiet merchants alone | - | 23 ms | 34-35 ms |
+| Next to acme | 6,400 / 23,600 | 1.0 s | 2.1-2.2 s |
+| Next to acme, its provider slow | 6,400 / 23,600 | 0.25 s | 0.87-0.89 s |
+
+The rate limit admits acme's burst plus 200/s and refuses the rest, nothing fails and every order
+completes, but the written bound (a quiet merchant's p99 within twice its solo p99 plus 100 ms)
+does not hold yet: this VM runs about 190 orders/s, so one merchant inside the default limit fills
+it on its own, and the quiet merchants' steps wait for the same CPU and connection pool. Closing
+that gap is the open task in week 7.
+
 `bench/timers.sh` on a 4-vCPU cloud VM, everything on one host: 10,000 order payment-expiry
 timers due within one second, fired by three payflow processes. Each run drained in 10.4-13.8 s
 (725-962 timers/s), with every timer fired exactly once and none early. One instance drains as
@@ -398,7 +416,7 @@ examples/rolling-restart.py       10,000 orders paged across two instances while
 examples/holds.sh                 hold expiry across a kill, and re-authorization, against docker compose
 examples/holds.compose.yml        the short hold windows holds.sh runs with
 bench/                            k6 scripts (steady load, and per-merchant noisy load),
-                                  benchmark runner, summary and compare tools, the committed
+                                  benchmark runners (steady and fairness), summary and compare tools, the committed
                                   baseline and the timer drain benchmark
 ```
 

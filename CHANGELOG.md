@@ -54,6 +54,11 @@ notes on GitHub link here.
   `payflow.dependency.pause.remaining`. The simulators take a scripted `throttled` fault that
   answers 429 with `Retry-After: 1`. A scripted `unavailable_until` answers 503 with
   `Retry-After` as an HTTP date about two seconds ahead.
+- `bench/noisy.sh` and `bench/noisy_summary.py` (#29): quiet merchants' saga latency alone, next
+  to a merchant offering five times its rate limit, and with that merchant's provider slow, five
+  runs each, checked against a written bound (quiet p99 within 2 x solo + 100 ms, every quiet order
+  completed). On a 4-vCPU host with the default limits the bound does not hold yet: quiet p99 goes
+  from 35 ms to 2.1 s ([bench/results/week7-noisy.md](bench/results/week7-noisy.md)).
 - Split tender on `POST /v1/orders` (#27): `tenders`, 1-16 of `payment_method` and `amount`,
   instead of `payment_method`. The amounts must add up to the total in the order's currency, or
   the order is `400 invalid_argument` and nothing is written. Tenders are authorized in the order

@@ -6,5 +6,6 @@ build/
 bench/results/*
 !bench/results/baseline.json
 !bench/results/week6-*
+!bench/results/week7-*
 .jqwik-database
 __pycache__/

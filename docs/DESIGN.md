@@ -2009,6 +2009,47 @@ and up to 320 queued, and the other runs at that rate had none. Every accepted o
 Refusing such load early, per merchant, rather than queueing it until the pool times out is
 week 7's work.
 
+### A noisy neighbour
+
+`bench/noisy.sh` asks whether the week 7 limits keep one merchant's load away from the others. It
+runs payflow with its shipped limits and plays `bench/noisy.js` in three variants, interleaved,
+five times each: two quiet merchants at 20 orders/s alone (`solo`); the same next to a merchant
+offering 1,000/s, five times its API rate limit (`noisy`); and that again with the noisy
+merchant's provider answering 2 s late while the load runs (`slow`). The noisy merchant is routed
+to the secondary provider in every variant, so the quiet merchants always pay through the primary
+and the variants differ only in what runs beside them. Each merchant's saga latency comes from
+Postgres by `merchant_id`. `bench/noisy_summary.py` takes the medians and checks the bound
+written down for this week: next to the noisy merchant, every quiet merchant's median saga p99 is
+at most twice its solo p99 plus 100 ms, every order it created completes and no request fails.
+The script exits 1 when that does not hold.
+
+On the 4-vCPU VM, everything on one host, at 4e0e19e
+([week7-noisy.md](../bench/results/week7-noisy.md)):
+
+| Variant | Quiet saga p50 | Quiet saga p99 | Noisy merchant's saga p99 |
+|---|---|---|---|
+| solo | 23 ms | 34-35 ms | - |
+| noisy | 1.0 s | 2.1-2.2 s | 14 s |
+| slow | 0.25 s | 0.87-0.89 s | 49 s |
+
+The admission side does what it says: the noisy merchant creates its burst of 400 plus 200 a
+second, 6,400 orders a run, and about 23,600 requests are refused with `429`; no request fails
+and every order, the noisy merchant's included, completes. The bound does not hold. The VM's
+ceiling is about 190 orders/s (175-200 in week 6's runs), below the default per-merchant limit,
+so one merchant inside its limit saturates the instance. The fair claim hands the quiet merchants
+their slots, but each of their steps then queues for the same CPU and the same 40 connections as
+the noisy merchant's 192 orders in flight. Single diagnostic runs show where the gap is: a cap of
+32 in flight per merchant brings the quiet p99 to about 1.2 s; the noisy merchant at 150/s, inside
+its limit with no refusals, gives every merchant the same p99 of about 1.05 s, the instance's
+ceiling shared evenly; and halving the rate limit still leaves 1.4-1.5 s, because the burst and
+the refusals themselves cost the same CPU. With a slow provider the quiet merchants fare better
+than with a fast one: the noisy merchant's orders wait in the bulkhead instead of spending CPU.
+
+So the per-merchant shares are fair, but admission is not sized to what an instance can run. A
+merchant's admitted rate has to leave the instance headroom, and a refusal has to cost much less
+than an order, before a quiet merchant's p99 can stay near its solo value. That is the task added
+to week 7 after this measurement.
+
 ## Growing past one database
 
 The design already runs as several identical instances against one Postgres: workers and relays
