@@ -24,12 +24,19 @@ class FaultsTest {
             0,
             0,
             Duration.ZERO,
-            List.of(Fault.ERROR, Fault.THROTTLED, Fault.UNKNOWN_BEFORE, Fault.UNKNOWN_AFTER)));
+            List.of(
+                Fault.ERROR,
+                Fault.THROTTLED,
+                Fault.UNAVAILABLE_UNTIL,
+                Fault.UNKNOWN_BEFORE,
+                Fault.UNKNOWN_AFTER)));
     AtomicInteger applied = new AtomicInteger();
     assertThat(faults.run("op", applied::incrementAndGet))
         .isInstanceOf(Simulated.Unavailable.class);
     assertThat(faults.run("op", applied::incrementAndGet))
         .isEqualTo(new Simulated.Throttled<>(Duration.ZERO));
+    assertThat(faults.run("op", applied::incrementAndGet))
+        .isEqualTo(new Simulated.UnavailableUntil<>(Duration.ZERO));
     assertThat(faults.run("op", applied::incrementAndGet))
         .isEqualTo(new Simulated.Unanswered<>(null, Duration.ZERO));
     assertThat(applied).hasValue(0);
@@ -53,6 +60,7 @@ class FaultsTest {
             case Simulated.Answered<Integer> a -> Fault.OK;
             case Simulated.Unavailable<Integer> u -> Fault.ERROR;
             case Simulated.Throttled<Integer> t -> Fault.THROTTLED;
+            case Simulated.UnavailableUntil<Integer> u -> Fault.UNAVAILABLE_UNTIL;
             case Simulated.Unanswered<Integer> u ->
                 u.applied() == null ? Fault.UNKNOWN_BEFORE : Fault.UNKNOWN_AFTER;
           };
@@ -63,7 +71,9 @@ class FaultsTest {
     assertThat(kinds.get(Fault.UNKNOWN_BEFORE)).isBetween(850, 1150);
     assertThat(kinds.get(Fault.UNKNOWN_AFTER)).isBetween(2750, 3250);
     assertThat(kinds.get(Fault.OK)).isBetween(3750, 4250);
-    assertThat(kinds).as("only a script throttles").doesNotContainKey(Fault.THROTTLED);
+    assertThat(kinds)
+        .as("only a script throttles")
+        .doesNotContainKeys(Fault.THROTTLED, Fault.UNAVAILABLE_UNTIL);
   }
 
   @Test

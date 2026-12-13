@@ -45,6 +45,8 @@ final class DirectGateways {
       case Simulated.Unavailable<S> u -> new CallResult.Transient<>("503");
       case Simulated.Throttled<S> t ->
           new CallResult.Throttled<>("429", Duration.ofSeconds(Simulated.RETRY_AFTER_SECONDS));
+      case Simulated.UnavailableUntil<S> u ->
+          new CallResult.Throttled<>("503", Duration.ofSeconds(Simulated.RETRY_AFTER_DATE_SECONDS));
       case Simulated.Unanswered<S> u -> new CallResult.Unknown<>("no answer");
     };
   }

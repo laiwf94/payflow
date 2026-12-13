@@ -145,4 +145,39 @@ class ProviderPauseSagaTest {
       assertThat(ledger(o)).containsExactly("authorize", "capture");
     }
   }
+
+  /**
+   * The other form: a 503 whose {@code Retry-After} is an HTTP date. The simulator names the start
+   * of the second after next, so the wait it asks for is between one and two seconds, counted on
+   * the adapter's clock from when the answer arrives.
+   */
+  @Test
+  void aRetryAfterDateOnA503PausesThePaymentStepUntilThatTime() {
+    double askedBefore = paymentCount("payflow.dependency.retry_after");
+    faults.set(
+        "payment.authorize",
+        new FaultPlan(0, 0, 0, Duration.ZERO, List.of(Fault.UNAVAILABLE_UNTIL)));
+
+    Order order = Orders.pending("acme", clock.instant());
+    repo.insert(order);
+    assertThat(worker.runOnce()).isOne();
+
+    Order refused = repo.findById(order.id()).orElseThrow();
+    assertThat(refused.state()).isEqualTo(INVENTORY_RESERVED);
+    assertThat(refused.attempt()).as("no attempt spent").isZero();
+    assertThat(refused.nextAttemptAt())
+        .as("up to two seconds, plus at most a quarter, and not a 503's backoff")
+        .isAfter(clock.instant().plusMillis(500))
+        .isBefore(clock.instant().plusMillis(2_600));
+    assertThat(paymentCount("payflow.dependency.retry_after")).isEqualTo(askedBefore + 1);
+    assertThat(paymentPauseLeft()).isPositive().isLessThanOrEqualTo(2.0);
+    assertThat(meters.find("payflow.saga.retries").counter()).as("not a transient 503").isNull();
+    assertThat(ledger(order)).as("refused before anything happened").isEmpty();
+
+    await().atMost(Duration.ofSeconds(5)).until(() -> paymentPauseLeft() == 0);
+    clock.advance(Duration.ofSeconds(3));
+    assertThat(worker.runOnce()).isOne();
+    assertThat(repo.findById(order.id()).orElseThrow().state()).isEqualTo(COMPLETED);
+    assertThat(ledger(order)).containsExactly("authorize", "capture");
+  }
 }

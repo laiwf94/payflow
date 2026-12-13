@@ -31,6 +31,7 @@ notes on GitHub link here.
   cross-cutting `429 rate_limited` with `Retry-After`; it does nothing and stores no idempotency
   key. Every authenticated response carries `RateLimit-Limit`, `RateLimit-Remaining` and
   `RateLimit-Reset`. Refusals are counted in `payflow.api.rate_limited` by merchant.
+  Replaying a stored answer takes a token like any other request.
 - Fair saga share between merchants (#29): each claim goes first to the merchants with the fewest
   orders in flight on that instance, oldest due first within a merchant, and no merchant has more
   than `payflow.saga.merchant-max-in-flight` in flight (`PAYFLOW_SAGA_MERCHANT_MAX_IN_FLIGHT`, by
@@ -51,7 +52,8 @@ notes on GitHub link here.
   they do for a full bulkhead, spending no attempt; other dependencies are not paused. New
   metrics: `payflow.dependency.retry_after`, `payflow.dependency.pause.rejected` and
   `payflow.dependency.pause.remaining`. The simulators take a scripted `throttled` fault that
-  answers 429 with `Retry-After: 1`.
+  answers 429 with `Retry-After: 1`. A scripted `unavailable_until` answers 503 with
+  `Retry-After` as an HTTP date about two seconds ahead.
 - Split tender on `POST /v1/orders` (#27): `tenders`, 1-16 of `payment_method` and `amount`,
   instead of `payment_method`. The amounts must add up to the total in the order's currency, or
   the order is `400 invalid_argument` and nothing is written. Tenders are authorized in the order

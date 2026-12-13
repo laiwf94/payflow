@@ -705,6 +705,14 @@ stuck on a slow provider, a quarter stays for everyone else. Setting the cap to 
 turns it off and keeps the fair order. Like the API rate limit, the counts and the cap are per
 instance.
 
+`MerchantFairnessTest` holds the claim to numbers. One merchant has 1,000 orders waiting, all
+older than anything else, while three others send one order a poll, one every seventh poll and a
+burst of 20. Each poll is one claim of 16 with a cap of 12, run to the end before a hand-moved
+clock moves on 100 ms. In every poll the claim is as full as the cap allows, every merchant with
+work gets at least `16 / merchants with work` of it, and each merchant's oldest waiting orders are
+the ones that run. The bound that follows: an order sent on its own runs in the poll it arrives in,
+however long the backlog, and the burst of 20 among four busy merchants runs within five polls.
+
 The worker counts a merchant's orders in when it claims them and out when their thread finishes,
 and shows them as the gauge `payflow.saga.in_flight` by merchant. Only the dispatcher claims, so
 the counts it sends never undercount and a merchant can't pass its cap. A merchant at its cap
@@ -828,7 +836,8 @@ The pause is per dependency, so a provider that is rate limiting us doesn't slow
 others, and per instance, like the bulkhead: each instance learns of it from one refused call. A
 forward step that stays paused for its 2-minute timeout is compensated as one blocked on a full
 bulkhead would be. The simulators answer 429 with `Retry-After: 1` for a scripted `throttled`
-fault. `payflow_dependency_retry_after_total` counts the answers that asked for a pause,
+fault, and 503 with `Retry-After` as an HTTP date for `unavailable_until`. That date is the start of
+the second after next, so the wait it asks for is between one and two seconds. `payflow_dependency_retry_after_total` counts the answers that asked for a pause,
 `payflow_dependency_pause_rejected_total` the calls not sent because of one, and
 `payflow_dependency_pause_remaining_seconds` shows how long each dependency's pause still has to
 run.
@@ -1807,6 +1816,11 @@ Every request that passes authentication gets `RateLimit-Limit` (the bucket size
 `RateLimit-Remaining` and `RateLimit-Reset` (seconds until full), in the three-header form of the
 IETF RateLimit header draft. A refusal is `429 rate_limited` with `Retry-After` in whole seconds,
 rounded up, and counts in `payflow.api.rate_limited` by merchant.
+
+A refused request never reaches the idempotency filter, so its key stays free and the same
+request can be sent again once the wait is over. For the same reason, replaying an answer that was
+already stored is a request like any other: it takes a token, and it is refused when none is left.
+`RateLimitApiTest` checks all of this through the whole stack on a hand-moved nanosecond clock.
 
 The buckets are per instance and in memory. n instances behind a balancer give a merchant up to
 n times its limit, and a restart refills its buckets. That is the price of a check that costs no
