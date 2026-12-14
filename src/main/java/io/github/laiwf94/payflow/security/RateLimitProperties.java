@@ -9,16 +9,19 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * The merchant API's rate limit ({@code payflow.rate-limit.*}); see {@link RateLimiter}.
  *
  * @param enabled whether requests are limited at all
- * @param rate requests a second each merchant may make, on average, to one instance
- * @param burst requests a merchant may make at once after being idle
+ * @param rate requests a second each merchant may make, on average, to one instance; the default of
+ *     50 is about a quarter of the orders a 4-vCPU instance completes a second, so one merchant at
+ *     its limit leaves room for the others (docs/DESIGN.md, "A noisy neighbour")
+ * @param burst requests a merchant may make at once after being idle; the default is one second's
+ *     worth
  * @param merchants limits for particular merchants, by merchant id; a missing rate or burst is the
  *     default one
  */
 @ConfigurationProperties("payflow.rate-limit")
 public record RateLimitProperties(
     @DefaultValue("true") boolean enabled,
-    @DefaultValue("200") double rate,
-    @DefaultValue("400") int burst,
+    @DefaultValue("50") double rate,
+    @DefaultValue("50") int burst,
     Map<String, Merchant> merchants) {
 
   /** A merchant's own limit; either part may be left out. */

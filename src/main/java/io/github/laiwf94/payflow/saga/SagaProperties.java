@@ -23,8 +23,11 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *     stop}, 30 s for Kubernetes)
  * @param merchantMaxInFlight most orders of one merchant this instance processes at once, so one
  *     merchant's flash sale or slow orders always leave room for the others; 0 (the default) means
- *     three quarters of {@code maxInFlight}, and setting it to {@code maxInFlight} turns the cap
- *     off while keeping the fair order of claims
+ *     a sixteenth of {@code maxInFlight} (16 of 256), and setting it to {@code maxInFlight} turns
+ *     the cap off while keeping the fair order of claims. A sixteenth is what keeps the quiet
+ *     merchants' latency within the written bound next to a merchant at its rate limit on a 4-vCPU
+ *     instance (docs/DESIGN.md, "A noisy neighbour"); an instance that serves one merchant, or a
+ *     merchant whose provider is slow, wants it raised
  */
 @ConfigurationProperties("payflow.saga")
 public record SagaProperties(
@@ -41,12 +44,15 @@ public record SagaProperties(
     @DefaultValue("5s") Duration shutdownGrace,
     @DefaultValue("0") int merchantMaxInFlight) {
 
+  /** With no cap set, one merchant may hold this fraction of {@code maxInFlight}: 1 / 16. */
+  public static final int DEFAULT_MERCHANT_SHARE = 16;
+
   public SagaProperties {
     if (batchSize < 1 || batchSize > 1000 || maxInFlight < 1 || maxInFlight > 10_000) {
       throw new IllegalArgumentException("batch size must be 1-1000 and max in flight 1-10000");
     }
     if (merchantMaxInFlight == 0) {
-      merchantMaxInFlight = Math.max(1, maxInFlight * 3 / 4);
+      merchantMaxInFlight = Math.max(1, maxInFlight / DEFAULT_MERCHANT_SHARE);
     }
     if (merchantMaxInFlight < 1 || merchantMaxInFlight > maxInFlight) {
       throw new IllegalArgumentException("merchant max in flight must be 1 to max in flight");

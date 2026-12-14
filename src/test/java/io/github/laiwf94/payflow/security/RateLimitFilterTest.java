@@ -3,11 +3,17 @@ package io.github.laiwf94.payflow.security;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.laiwf94.payflow.api.RequestIds;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import tools.jackson.databind.JsonNode;
@@ -87,6 +93,76 @@ class RateLimitFilterTest {
     assertThat(call("globex").getStatus()).isEqualTo(200);
     assertThat(passed).hasValue(5);
     assertThat(rejected("globex")).isZero();
+  }
+
+  @Test
+  void aRefusalIsTheStandardErrorWithTheRequestIdAndAFixedLength() throws Exception {
+    HttpServlet api =
+        new HttpServlet() {
+          @Override
+          protected void service(HttpServletRequest rq, HttpServletResponse rs) {
+            passed.incrementAndGet();
+          }
+        };
+    MockHttpServletResponse refused = null;
+    for (int i = 0; i < 4; i++) {
+      MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/orders");
+      req.addHeader(RequestIds.HEADER, "req-" + i + "_A.z");
+      req.setAttribute(ApiKeyFilter.MERCHANT_ATTRIBUTE, "acme");
+      refused = new MockHttpServletResponse();
+      // As in the application: the request id filter runs first and the refusal echoes its id.
+      new MockFilterChain(api, new RequestIds(), filter).doFilter(req, refused);
+    }
+    assertThat(passed).hasValue(3);
+    assertThat(refused.getStatus()).isEqualTo(429);
+    assertThat(refused.getContentType()).isEqualTo("application/json");
+    byte[] bytes = refused.getContentAsByteArray();
+    assertThat(refused.getContentLength()).isEqualTo(bytes.length);
+    assertThat(new String(bytes, StandardCharsets.UTF_8))
+        .isEqualTo(
+            "{\"error\":{\"code\":\"rate_limited\",\"message\":\"too many requests; retry after"
+                + " 1 s\",\"request_id\":\"req-3_A.z\"}}");
+    // Byte for byte what ApiErrors would have written through Jackson.
+    assertThat(json.readTree(bytes))
+        .isEqualTo(
+            json.valueToTree(
+                io.github.laiwf94.payflow.api.ApiErrors.body(
+                    io.github.laiwf94.payflow.api.ApiError.RATE_LIMITED,
+                    "too many requests; retry after 1 s",
+                    "req-3_A.z")));
+
+    // A long wait is written in full: a bucket refilling once every 100 s.
+    RateLimitFilter slowFilter =
+        new RateLimitFilter(
+            new RateLimiter(new RateLimiter.Limit(0.01, 1), Map.of(), now::get), json, meters);
+    MockHttpServletResponse slow = null;
+    for (int i = 0; i < 2; i++) {
+      MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/orders");
+      req.setAttribute(ApiKeyFilter.MERCHANT_ATTRIBUTE, "globex");
+      slow = new MockHttpServletResponse();
+      slowFilter.doFilter(req, slow, (rq, rs) -> passed.incrementAndGet());
+    }
+    assertThat(slow.getStatus()).isEqualTo(429);
+    assertThat(slow.getHeader("Retry-After")).isEqualTo("100");
+    assertThat(slow.getContentLength()).isEqualTo(slow.getContentAsByteArray().length);
+    JsonNode error = json.readTree(slow.getContentAsString()).path("error");
+    assertThat(error.path("message").asString()).isEqualTo("too many requests; retry after 100 s");
+    // Without the request id filter there is no id, and the body says so as ApiErrors does.
+    assertThat(error.path("request_id").asString()).isEqualTo("unknown");
+    assertThat(rejected("acme")).isEqualTo(1);
+    assertThat(rejected("globex")).isEqualTo(1);
+  }
+
+  @Test
+  void onlyIdsThatNeedNoEscapingAreWrittenByHand() {
+    assertThat(RateLimitFilter.plain("3f2a9c1e-7b4d-4f6a-9e21-0c5d8b7a6f10")).isTrue();
+    assertThat(RateLimitFilter.plain("Req.1_a-Z")).isTrue();
+    assertThat(RateLimitFilter.plain("x".repeat(128))).isTrue();
+    assertThat(RateLimitFilter.plain("x".repeat(129))).isFalse();
+    assertThat(RateLimitFilter.plain("")).isFalse();
+    for (String bad : new String[] {"a\"b", "a\\b", "a b", "a/b", "é", "a\nb", "a\u0000b"}) {
+      assertThat(RateLimitFilter.plain(bad)).as(bad).isFalse();
+    }
   }
 
   @Test

@@ -638,8 +638,10 @@ class SagaWorkerTest {
   }
 
   @Test
-  void theMerchantCapDefaultsToThreeQuartersAndMustFit() {
-    assertThat(props(5, Duration.ofMinutes(1), false).merchantMaxInFlight()).isEqualTo(48);
+  void theMerchantCapDefaultsToASixteenthAndMustFit() {
+    assertThat(props(5, Duration.ofMinutes(1), false).merchantMaxInFlight()).isEqualTo(4);
+    assertThat(capped(256, 0, Duration.ofMillis(10)).merchantMaxInFlight()).isEqualTo(16);
+    assertThat(capped(15, 0, Duration.ofMillis(10)).merchantMaxInFlight()).isEqualTo(1);
     assertThat(capped(1, 0, Duration.ofMillis(10)).merchantMaxInFlight()).isEqualTo(1);
     assertThat(capped(8, 8, Duration.ofMillis(10)).merchantMaxInFlight()).isEqualTo(8);
     assertThatThrownBy(() -> capped(8, 9, Duration.ofMillis(10)))

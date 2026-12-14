@@ -75,8 +75,11 @@ payflow:
     # a map entry only from the name without the dash's underscore; an id with - or _ goes in a
     # config file or SPRING_APPLICATION_JSON).
     enabled: ${PAYFLOW_RATE_LIMIT_ENABLED:true}
-    rate: ${PAYFLOW_RATE_LIMIT_RATE:200}
-    burst: ${PAYFLOW_RATE_LIMIT_BURST:400}
+    # Size it to the instance: 50 a second is about a quarter of the orders a 4-vCPU instance
+    # completes, so one merchant at its limit cannot take it over (docs/DESIGN.md, "A noisy
+    # neighbour"). An instance that serves a single merchant can raise it to what it can run.
+    rate: ${PAYFLOW_RATE_LIMIT_RATE:50}
+    burst: ${PAYFLOW_RATE_LIMIT_BURST:50}
   routing:
     # The payment provider a tender goes to when no rule in payflow.routing.rules matches it:
     # primary (payflow.dependencies.payment) or secondary (payflow.dependencies.secondary).
