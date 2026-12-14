@@ -71,7 +71,9 @@ payflow:
   rate-limit:
     # A token bucket per merchant on each instance: up to burst requests at once, refilling at
     # rate a second. Over it, a request is 429 rate_limited with Retry-After. A merchant's own
-    # limit goes under merchants, e.g. PAYFLOW_RATE_LIMIT_MERCHANTS_ACME_RATE=50.
+    # limit goes under merchants, e.g. PAYFLOW_RATELIMIT_MERCHANTS_ACME_RATE=50 (Spring Boot binds
+    # a map entry only from the name without the dash's underscore; an id with - or _ goes in a
+    # config file or SPRING_APPLICATION_JSON).
     enabled: ${PAYFLOW_RATE_LIMIT_ENABLED:true}
     rate: ${PAYFLOW_RATE_LIMIT_RATE:200}
     burst: ${PAYFLOW_RATE_LIMIT_BURST:400}

@@ -27,7 +27,7 @@ notes on GitHub link here.
 
 - Per-merchant API rate limits (#29): a token bucket per merchant on each instance, by default
   bursts of 400 refilling at 200 requests a second (`PAYFLOW_RATE_LIMIT_RATE`, `_BURST`, and
-  `PAYFLOW_RATE_LIMIT_MERCHANTS_<ID>_*` for one merchant). Over it a request is the new
+  `PAYFLOW_RATELIMIT_MERCHANTS_<ID>_*` for one merchant). Over it a request is the new
   cross-cutting `429 rate_limited` with `Retry-After`; it does nothing and stores no idempotency
   key. Every authenticated response carries `RateLimit-Limit`, `RateLimit-Remaining` and
   `RateLimit-Reset`. Refusals are counted in `payflow.api.rate_limited` by merchant.
@@ -335,6 +335,10 @@ notes on GitHub link here.
 
 ### Fixed
 
+- The README and `application.yml` named `PAYFLOW_RATE_LIMIT_MERCHANTS_<ID>_RATE` for one
+  merchant's rate limit, which Spring Boot ignores without a warning because the merchants are a
+  map. The name that binds is `PAYFLOW_RATELIMIT_MERCHANTS_<ID>_RATE` (and `_BURST`); a binding
+  test pins it (#87).
 - `bench/run.sh` emptied its tables with a `TRUNCATE` that Postgres refuses once `payments` and
   `refunds` reference `orders` (#27), so it stopped after the warm-up; it now truncates every
   table an order writes to (#28).

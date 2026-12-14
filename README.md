@@ -128,7 +128,9 @@ Each merchant's requests are rate limited on each instance: a token bucket of
 second. Over it, a request is `429 rate_limited` with `Retry-After`, and has done nothing, so it
 can be sent again with the same `Idempotency-Key`. Every authenticated response shows the quota in
 `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. One merchant's own limit is
-`PAYFLOW_RATE_LIMIT_MERCHANTS_<ID>_RATE` and `_BURST`; refusals are counted in
+`PAYFLOW_RATELIMIT_MERCHANTS_<ID>_RATE` and `_BURST` (no underscore inside `RATELIMIT`: the
+merchants are a map, and Spring Boot binds a map entry only from that form; an id with `-` or `_`
+goes in a config file or `SPRING_APPLICATION_JSON` instead); refusals are counted in
 `payflow_api_rate_limited_total` by merchant.
 
 Merchants also share the saga worker. Each claim hands free slots first to the merchants with the
