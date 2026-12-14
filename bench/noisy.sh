@@ -10,7 +10,7 @@
 #
 # Variants, played in turn RUNS times so drift on a shared machine spreads over all of them:
 #   solo    the quiet merchants (QUIET, default globex and initech at 20 orders/s each) alone;
-#   noisy   the same, plus the noisy merchant (NOISY, default acme at 1,000 orders/s, five times its
+#   noisy   the same, plus the noisy merchant (NOISY, default acme at 1,000 orders/s, twenty times its
 #           API rate limit);
 #   slow    noisy, with the provider the noisy merchant pays through answering SLOW_MS (2,000) late
 #           while the load runs (bench/noisy.js clears the fault when it ends).

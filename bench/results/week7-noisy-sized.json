@@ -1,0 +1,1081 @@
+{
+  "schema": 1,
+  "kind": "noisy",
+  "environment": {
+    "label": "week7-sized",
+    "started": "2026-12-14T03:23:02Z",
+    "build": {
+      "commit": "5c5dd8db4b0db66099871ca76fa6bc590a6c85f5",
+      "dirty": false
+    },
+    "machine": {
+      "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+      "cores": 4,
+      "memory_gib": 15.7,
+      "virtualization": "docker",
+      "os": "Linux 6.18.44-fc-v1607 x86_64"
+    },
+    "versions": {
+      "java": "openjdk version \"25.0.5.1\" 2026-11-17 LTS",
+      "postgres": "17.10",
+      "k6": "v1.4.2"
+    },
+    "settings": {
+      "quiet": {
+        "globex": 20,
+        "initech": 20
+      },
+      "noisy": {
+        "acme": 1000
+      },
+      "variants": [
+        "solo",
+        "noisy",
+        "slow"
+      ],
+      "duration": "30s",
+      "runs": 5,
+      "warmup": "20s",
+      "slow_ms": 2000,
+      "db_pool": 40,
+      "heap": "2g"
+    },
+    "bound": {
+      "max_ratio": 2,
+      "slack_ms": 100
+    }
+  },
+  "runs": [
+    {
+      "variant": "solo",
+      "repetition": 1,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 601,
+        "initech:COMPLETED": 601
+      },
+      "merchants": {
+        "globex": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 5.2,
+          "api_p99_ms": 11.5,
+          "api_max_ms": 19.5,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 22.4,
+          "saga_p99_ms": 42.8,
+          "saga_max_ms": 51.2
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 5.2,
+          "api_p99_ms": 10.1,
+          "api_max_ms": 16.6,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 22.4,
+          "saga_p99_ms": 41.9,
+          "saga_max_ms": 46.9
+        }
+      }
+    },
+    {
+      "variant": "noisy",
+      "repetition": 1,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 601,
+        "initech:COMPLETED": 600,
+        "acme:COMPLETED": 1549
+      },
+      "merchants": {
+        "acme": {
+          "rate": 1000,
+          "created": 1549,
+          "rate_limited": 28452,
+          "failed": 0,
+          "api_p50_ms": 0.5,
+          "api_p99_ms": 13.6,
+          "api_max_ms": 121.6,
+          "completed": 1549,
+          "not_completed": 0,
+          "saga_p50_ms": 33.1,
+          "saga_p99_ms": 366.1,
+          "saga_max_ms": 433.0
+        },
+        "globex": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 7.4,
+          "api_p99_ms": 30.9,
+          "api_max_ms": 87.6,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 32.7,
+          "saga_p99_ms": 121.6,
+          "saga_max_ms": 167.9
+        },
+        "initech": {
+          "rate": 20,
+          "created": 600,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 6.7,
+          "api_p99_ms": 33.2,
+          "api_max_ms": 59.6,
+          "completed": 600,
+          "not_completed": 0,
+          "saga_p50_ms": 32.9,
+          "saga_p99_ms": 124.9,
+          "saga_max_ms": 147.7
+        }
+      }
+    },
+    {
+      "variant": "slow",
+      "repetition": 1,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 601,
+        "initech:COMPLETED": 601,
+        "acme:COMPLETED": 1549
+      },
+      "merchants": {
+        "acme": {
+          "rate": 1000,
+          "created": 1549,
+          "rate_limited": 28452,
+          "failed": 0,
+          "api_p50_ms": 0.4,
+          "api_p99_ms": 12.5,
+          "api_max_ms": 172.3,
+          "completed": 1549,
+          "not_completed": 0,
+          "saga_p50_ms": 20188.2,
+          "saga_p99_ms": 36265.6,
+          "saga_max_ms": 36443.5
+        },
+        "globex": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 5.9,
+          "api_p99_ms": 39.1,
+          "api_max_ms": 116.7,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 29.9,
+          "saga_p99_ms": 123.6,
+          "saga_max_ms": 287.4
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 6.2,
+          "api_p99_ms": 37.8,
+          "api_max_ms": 127.7,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 30.2,
+          "saga_p99_ms": 120.6,
+          "saga_max_ms": 295.1
+        }
+      }
+    },
+    {
+      "variant": "solo",
+      "repetition": 2,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 601,
+        "initech:COMPLETED": 601
+      },
+      "merchants": {
+        "globex": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.7,
+          "api_p99_ms": 10.1,
+          "api_max_ms": 14.4,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 19.2,
+          "saga_p99_ms": 39.4,
+          "saga_max_ms": 44.0
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.7,
+          "api_p99_ms": 11,
+          "api_max_ms": 15.1,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 19.3,
+          "saga_p99_ms": 39.0,
+          "saga_max_ms": 48.8
+        }
+      }
+    },
+    {
+      "variant": "noisy",
+      "repetition": 2,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 601,
+        "initech:COMPLETED": 600,
+        "acme:COMPLETED": 1548
+      },
+      "merchants": {
+        "acme": {
+          "rate": 1000,
+          "created": 1548,
+          "rate_limited": 28453,
+          "failed": 0,
+          "api_p50_ms": 0.4,
+          "api_p99_ms": 18.7,
+          "api_max_ms": 320.3,
+          "completed": 1548,
+          "not_completed": 0,
+          "saga_p50_ms": 25.8,
+          "saga_p99_ms": 761.5,
+          "saga_max_ms": 799.2
+        },
+        "globex": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 6.3,
+          "api_p99_ms": 81.2,
+          "api_max_ms": 288.5,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 27.5,
+          "saga_p99_ms": 284.5,
+          "saga_max_ms": 390.8
+        },
+        "initech": {
+          "rate": 20,
+          "created": 600,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 6.4,
+          "api_p99_ms": 84.5,
+          "api_max_ms": 265.1,
+          "completed": 600,
+          "not_completed": 0,
+          "saga_p50_ms": 28.0,
+          "saga_p99_ms": 285.3,
+          "saga_max_ms": 429.6
+        }
+      }
+    },
+    {
+      "variant": "slow",
+      "repetition": 2,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 600,
+        "initech:COMPLETED": 601,
+        "acme:COMPLETED": 1549
+      },
+      "merchants": {
+        "acme": {
+          "rate": 1000,
+          "created": 1549,
+          "rate_limited": 28451,
+          "failed": 0,
+          "api_p50_ms": 0.3,
+          "api_p99_ms": 7.4,
+          "api_max_ms": 112.3,
+          "completed": 1549,
+          "not_completed": 0,
+          "saga_p50_ms": 18452.9,
+          "saga_p99_ms": 33448.0,
+          "saga_max_ms": 33629.0
+        },
+        "globex": {
+          "rate": 20,
+          "created": 600,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.4,
+          "api_p99_ms": 14.1,
+          "api_max_ms": 62.8,
+          "completed": 600,
+          "not_completed": 0,
+          "saga_p50_ms": 22.3,
+          "saga_p99_ms": 47.3,
+          "saga_max_ms": 121.7
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.3,
+          "api_p99_ms": 12.4,
+          "api_max_ms": 62.5,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 22.2,
+          "saga_p99_ms": 46.4,
+          "saga_max_ms": 120.1
+        }
+      }
+    },
+    {
+      "variant": "solo",
+      "repetition": 3,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 600,
+        "initech:COMPLETED": 601
+      },
+      "merchants": {
+        "globex": {
+          "rate": 20,
+          "created": 600,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.8,
+          "api_p99_ms": 12.1,
+          "api_max_ms": 27.2,
+          "completed": 600,
+          "not_completed": 0,
+          "saga_p50_ms": 19.4,
+          "saga_p99_ms": 40.0,
+          "saga_max_ms": 80.5
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.9,
+          "api_p99_ms": 11.1,
+          "api_max_ms": 17.2,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 19.5,
+          "saga_p99_ms": 40.8,
+          "saga_max_ms": 63.2
+        }
+      }
+    },
+    {
+      "variant": "noisy",
+      "repetition": 3,
+      "unfinished": 0,
+      "states": {
+        "acme:COMPLETED": 1549,
+        "initech:COMPLETED": 601,
+        "globex:COMPLETED": 600
+      },
+      "merchants": {
+        "acme": {
+          "rate": 1000,
+          "created": 1549,
+          "rate_limited": 28452,
+          "failed": 0,
+          "api_p50_ms": 0.5,
+          "api_p99_ms": 14.1,
+          "api_max_ms": 169.4,
+          "completed": 1549,
+          "not_completed": 0,
+          "saga_p50_ms": 35.9,
+          "saga_p99_ms": 570.0,
+          "saga_max_ms": 651.3
+        },
+        "globex": {
+          "rate": 20,
+          "created": 600,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 8,
+          "api_p99_ms": 42.6,
+          "api_max_ms": 153.1,
+          "completed": 600,
+          "not_completed": 0,
+          "saga_p50_ms": 36.9,
+          "saga_p99_ms": 185.1,
+          "saga_max_ms": 276.5
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 8.1,
+          "api_p99_ms": 39.5,
+          "api_max_ms": 97.9,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 36.8,
+          "saga_p99_ms": 180.2,
+          "saga_max_ms": 209.2
+        }
+      }
+    },
+    {
+      "variant": "slow",
+      "repetition": 3,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 601,
+        "initech:COMPLETED": 601,
+        "acme:COMPLETED": 1548
+      },
+      "merchants": {
+        "acme": {
+          "rate": 1000,
+          "created": 1548,
+          "rate_limited": 28454,
+          "failed": 0,
+          "api_p50_ms": 0.3,
+          "api_p99_ms": 9.3,
+          "api_max_ms": 175,
+          "completed": 1548,
+          "not_completed": 0,
+          "saga_p50_ms": 18760.6,
+          "saga_p99_ms": 33516.9,
+          "saga_max_ms": 33677.6
+        },
+        "globex": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 5.4,
+          "api_p99_ms": 27.3,
+          "api_max_ms": 139,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 26.1,
+          "saga_p99_ms": 98.7,
+          "saga_max_ms": 199.1
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 5.2,
+          "api_p99_ms": 22.2,
+          "api_max_ms": 137.4,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 25.9,
+          "saga_p99_ms": 101.0,
+          "saga_max_ms": 262.9
+        }
+      }
+    },
+    {
+      "variant": "solo",
+      "repetition": 4,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 600,
+        "initech:COMPLETED": 601
+      },
+      "merchants": {
+        "globex": {
+          "rate": 20,
+          "created": 600,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.1,
+          "api_p99_ms": 7.6,
+          "api_max_ms": 13.8,
+          "completed": 600,
+          "not_completed": 0,
+          "saga_p50_ms": 16.5,
+          "saga_p99_ms": 25.4,
+          "saga_max_ms": 32.2
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.1,
+          "api_p99_ms": 6.2,
+          "api_max_ms": 13.8,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 16.6,
+          "saga_p99_ms": 26.4,
+          "saga_max_ms": 31.0
+        }
+      }
+    },
+    {
+      "variant": "noisy",
+      "repetition": 4,
+      "unfinished": 0,
+      "states": {
+        "acme:COMPLETED": 1549,
+        "initech:COMPLETED": 601,
+        "globex:COMPLETED": 601
+      },
+      "merchants": {
+        "acme": {
+          "rate": 1000,
+          "created": 1549,
+          "rate_limited": 28452,
+          "failed": 0,
+          "api_p50_ms": 0.4,
+          "api_p99_ms": 10.4,
+          "api_max_ms": 149.4,
+          "completed": 1549,
+          "not_completed": 0,
+          "saga_p50_ms": 29.6,
+          "saga_p99_ms": 338.0,
+          "saga_max_ms": 388.6
+        },
+        "globex": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 6.8,
+          "api_p99_ms": 26,
+          "api_max_ms": 88.5,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 30.9,
+          "saga_p99_ms": 102.5,
+          "saga_max_ms": 189.2
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 6.6,
+          "api_p99_ms": 25.6,
+          "api_max_ms": 84.2,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 31.3,
+          "saga_p99_ms": 110.4,
+          "saga_max_ms": 182.0
+        }
+      }
+    },
+    {
+      "variant": "slow",
+      "repetition": 4,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 600,
+        "initech:COMPLETED": 601,
+        "acme:COMPLETED": 1549
+      },
+      "merchants": {
+        "acme": {
+          "rate": 1000,
+          "created": 1549,
+          "rate_limited": 28452,
+          "failed": 0,
+          "api_p50_ms": 0.3,
+          "api_p99_ms": 8.4,
+          "api_max_ms": 96.6,
+          "completed": 1549,
+          "not_completed": 0,
+          "saga_p50_ms": 18969.5,
+          "saga_p99_ms": 34393.0,
+          "saga_max_ms": 34581.8
+        },
+        "globex": {
+          "rate": 20,
+          "created": 600,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 5.1,
+          "api_p99_ms": 16.2,
+          "api_max_ms": 66.4,
+          "completed": 600,
+          "not_completed": 0,
+          "saga_p50_ms": 24.7,
+          "saga_p99_ms": 54.7,
+          "saga_max_ms": 127.6
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 5.2,
+          "api_p99_ms": 17.3,
+          "api_max_ms": 27.5,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 24.8,
+          "saga_p99_ms": 57.2,
+          "saga_max_ms": 127.2
+        }
+      }
+    },
+    {
+      "variant": "solo",
+      "repetition": 5,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 601,
+        "initech:COMPLETED": 601
+      },
+      "merchants": {
+        "globex": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.1,
+          "api_p99_ms": 6.7,
+          "api_max_ms": 11.2,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 16.3,
+          "saga_p99_ms": 24.5,
+          "saga_max_ms": 28.6
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.2,
+          "api_p99_ms": 6.3,
+          "api_max_ms": 12.2,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 16.4,
+          "saga_p99_ms": 24.9,
+          "saga_max_ms": 28.2
+        }
+      }
+    },
+    {
+      "variant": "noisy",
+      "repetition": 5,
+      "unfinished": 0,
+      "states": {
+        "acme:COMPLETED": 1548,
+        "initech:COMPLETED": 601,
+        "globex:COMPLETED": 601
+      },
+      "merchants": {
+        "acme": {
+          "rate": 1000,
+          "created": 1548,
+          "rate_limited": 28453,
+          "failed": 0,
+          "api_p50_ms": 0.4,
+          "api_p99_ms": 9,
+          "api_max_ms": 147.9,
+          "completed": 1548,
+          "not_completed": 0,
+          "saga_p50_ms": 24.4,
+          "saga_p99_ms": 363.0,
+          "saga_max_ms": 399.1
+        },
+        "globex": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 6,
+          "api_p99_ms": 24.9,
+          "api_max_ms": 63.2,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 25.2,
+          "saga_p99_ms": 98.4,
+          "saga_max_ms": 189.4
+        },
+        "initech": {
+          "rate": 20,
+          "created": 601,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.9,
+          "api_p99_ms": 26.7,
+          "api_max_ms": 119.9,
+          "completed": 601,
+          "not_completed": 0,
+          "saga_p50_ms": 24.5,
+          "saga_p99_ms": 97.2,
+          "saga_max_ms": 198.7
+        }
+      }
+    },
+    {
+      "variant": "slow",
+      "repetition": 5,
+      "unfinished": 0,
+      "states": {
+        "globex:COMPLETED": 600,
+        "initech:COMPLETED": 600,
+        "acme:COMPLETED": 1549
+      },
+      "merchants": {
+        "acme": {
+          "rate": 1000,
+          "created": 1549,
+          "rate_limited": 28452,
+          "failed": 0,
+          "api_p50_ms": 0.3,
+          "api_p99_ms": 8.1,
+          "api_max_ms": 137.2,
+          "completed": 1549,
+          "not_completed": 0,
+          "saga_p50_ms": 19058.4,
+          "saga_p99_ms": 34947.6,
+          "saga_max_ms": 35137.8
+        },
+        "globex": {
+          "rate": 20,
+          "created": 600,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.6,
+          "api_p99_ms": 15.7,
+          "api_max_ms": 68.9,
+          "completed": 600,
+          "not_completed": 0,
+          "saga_p50_ms": 24.1,
+          "saga_p99_ms": 63.1,
+          "saga_max_ms": 141.5
+        },
+        "initech": {
+          "rate": 20,
+          "created": 600,
+          "rate_limited": 0,
+          "failed": 0,
+          "api_p50_ms": 4.7,
+          "api_p99_ms": 17.7,
+          "api_max_ms": 72.4,
+          "completed": 600,
+          "not_completed": 0,
+          "saga_p50_ms": 24.0,
+          "saga_p99_ms": 53.9,
+          "saga_max_ms": 140.2
+        }
+      }
+    }
+  ],
+  "summary": {
+    "solo": {
+      "runs": 5,
+      "unfinished": 0,
+      "merchants": {
+        "globex": {
+          "runs": 5,
+          "created": 3003,
+          "rate_limited": 0,
+          "failed": 0,
+          "completed": 3003,
+          "not_completed": 0,
+          "saga_p50_ms": {
+            "median": 19.2,
+            "min": 16.3,
+            "max": 22.4,
+            "spread_pct": 31.8,
+            "n": 5
+          },
+          "saga_p99_ms": {
+            "median": 39.4,
+            "min": 24.5,
+            "max": 42.8,
+            "spread_pct": 46.4,
+            "n": 5
+          },
+          "saga_max_ms": {
+            "median": 44.0,
+            "min": 28.6,
+            "max": 80.5,
+            "spread_pct": 118.0,
+            "n": 5
+          }
+        },
+        "initech": {
+          "runs": 5,
+          "created": 3005,
+          "rate_limited": 0,
+          "failed": 0,
+          "completed": 3005,
+          "not_completed": 0,
+          "saga_p50_ms": {
+            "median": 19.3,
+            "min": 16.4,
+            "max": 22.4,
+            "spread_pct": 31.1,
+            "n": 5
+          },
+          "saga_p99_ms": {
+            "median": 39.0,
+            "min": 24.9,
+            "max": 41.9,
+            "spread_pct": 43.6,
+            "n": 5
+          },
+          "saga_max_ms": {
+            "median": 46.9,
+            "min": 28.2,
+            "max": 63.2,
+            "spread_pct": 74.6,
+            "n": 5
+          }
+        }
+      }
+    },
+    "noisy": {
+      "runs": 5,
+      "unfinished": 0,
+      "merchants": {
+        "acme": {
+          "runs": 5,
+          "created": 7743,
+          "rate_limited": 142262,
+          "failed": 0,
+          "completed": 7743,
+          "not_completed": 0,
+          "saga_p50_ms": {
+            "median": 29.6,
+            "min": 24.4,
+            "max": 35.9,
+            "spread_pct": 38.9,
+            "n": 5
+          },
+          "saga_p99_ms": {
+            "median": 366.1,
+            "min": 338.0,
+            "max": 761.5,
+            "spread_pct": 115.7,
+            "n": 5
+          },
+          "saga_max_ms": {
+            "median": 433.0,
+            "min": 388.6,
+            "max": 799.2,
+            "spread_pct": 94.8,
+            "n": 5
+          }
+        },
+        "globex": {
+          "runs": 5,
+          "created": 3004,
+          "rate_limited": 0,
+          "failed": 0,
+          "completed": 3004,
+          "not_completed": 0,
+          "saga_p50_ms": {
+            "median": 30.9,
+            "min": 25.2,
+            "max": 36.9,
+            "spread_pct": 37.9,
+            "n": 5
+          },
+          "saga_p99_ms": {
+            "median": 121.6,
+            "min": 98.4,
+            "max": 284.5,
+            "spread_pct": 153.0,
+            "n": 5
+          },
+          "saga_max_ms": {
+            "median": 189.4,
+            "min": 167.9,
+            "max": 390.8,
+            "spread_pct": 117.7,
+            "n": 5
+          }
+        },
+        "initech": {
+          "runs": 5,
+          "created": 3003,
+          "rate_limited": 0,
+          "failed": 0,
+          "completed": 3003,
+          "not_completed": 0,
+          "saga_p50_ms": {
+            "median": 31.3,
+            "min": 24.5,
+            "max": 36.8,
+            "spread_pct": 39.3,
+            "n": 5
+          },
+          "saga_p99_ms": {
+            "median": 124.9,
+            "min": 97.2,
+            "max": 285.3,
+            "spread_pct": 150.6,
+            "n": 5
+          },
+          "saga_max_ms": {
+            "median": 198.7,
+            "min": 147.7,
+            "max": 429.6,
+            "spread_pct": 141.9,
+            "n": 5
+          }
+        }
+      }
+    },
+    "slow": {
+      "runs": 5,
+      "unfinished": 0,
+      "merchants": {
+        "acme": {
+          "runs": 5,
+          "created": 7744,
+          "rate_limited": 142261,
+          "failed": 0,
+          "completed": 7744,
+          "not_completed": 0,
+          "saga_p50_ms": {
+            "median": 18969.5,
+            "min": 18452.9,
+            "max": 20188.2,
+            "spread_pct": 9.1,
+            "n": 5
+          },
+          "saga_p99_ms": {
+            "median": 34393.0,
+            "min": 33448.0,
+            "max": 36265.6,
+            "spread_pct": 8.2,
+            "n": 5
+          },
+          "saga_max_ms": {
+            "median": 34581.8,
+            "min": 33629.0,
+            "max": 36443.5,
+            "spread_pct": 8.1,
+            "n": 5
+          }
+        },
+        "globex": {
+          "runs": 5,
+          "created": 3002,
+          "rate_limited": 0,
+          "failed": 0,
+          "completed": 3002,
+          "not_completed": 0,
+          "saga_p50_ms": {
+            "median": 24.7,
+            "min": 22.3,
+            "max": 29.9,
+            "spread_pct": 30.8,
+            "n": 5
+          },
+          "saga_p99_ms": {
+            "median": 63.1,
+            "min": 47.3,
+            "max": 123.6,
+            "spread_pct": 120.9,
+            "n": 5
+          },
+          "saga_max_ms": {
+            "median": 141.5,
+            "min": 121.7,
+            "max": 287.4,
+            "spread_pct": 117.1,
+            "n": 5
+          }
+        },
+        "initech": {
+          "runs": 5,
+          "created": 3004,
+          "rate_limited": 0,
+          "failed": 0,
+          "completed": 3004,
+          "not_completed": 0,
+          "saga_p50_ms": {
+            "median": 24.8,
+            "min": 22.2,
+            "max": 30.2,
+            "spread_pct": 32.3,
+            "n": 5
+          },
+          "saga_p99_ms": {
+            "median": 57.2,
+            "min": 46.4,
+            "max": 120.6,
+            "spread_pct": 129.7,
+            "n": 5
+          },
+          "saga_max_ms": {
+            "median": 140.2,
+            "min": 120.1,
+            "max": 295.1,
+            "spread_pct": 124.8,
+            "n": 5
+          }
+        }
+      }
+    }
+  },
+  "check": {
+    "max_ratio": 2.0,
+    "slack_ms": 100.0,
+    "comparisons": [
+      {
+        "variant": "noisy",
+        "merchant": "globex",
+        "solo_p99_ms": 39.4,
+        "p99_ms": 121.6,
+        "limit_ms": 178.8,
+        "ratio": 3.09,
+        "ok": true
+      },
+      {
+        "variant": "noisy",
+        "merchant": "initech",
+        "solo_p99_ms": 39.0,
+        "p99_ms": 124.9,
+        "limit_ms": 178.0,
+        "ratio": 3.2,
+        "ok": true
+      },
+      {
+        "variant": "slow",
+        "merchant": "globex",
+        "solo_p99_ms": 39.4,
+        "p99_ms": 63.1,
+        "limit_ms": 178.8,
+        "ratio": 1.6,
+        "ok": true
+      },
+      {
+        "variant": "slow",
+        "merchant": "initech",
+        "solo_p99_ms": 39.0,
+        "p99_ms": 57.2,
+        "limit_ms": 178.0,
+        "ratio": 1.47,
+        "ok": true
+      }
+    ],
+    "problems": [],
+    "ok": true
+  }
+}

@@ -26,7 +26,8 @@ notes on GitHub link here.
 ### Added
 
 - Per-merchant API rate limits (#29): a token bucket per merchant on each instance, by default
-  bursts of 400 refilling at 200 requests a second (`PAYFLOW_RATE_LIMIT_RATE`, `_BURST`, and
+  bursts of 50 refilling at 50 requests a second, about a quarter of what a 4-vCPU instance
+  completes (`PAYFLOW_RATE_LIMIT_RATE`, `_BURST`, and
   `PAYFLOW_RATELIMIT_MERCHANTS_<ID>_*` for one merchant). Over it a request is the new
   cross-cutting `429 rate_limited` with `Retry-After`; it does nothing and stores no idempotency
   key. Every authenticated response carries `RateLimit-Limit`, `RateLimit-Remaining` and
@@ -35,7 +36,8 @@ notes on GitHub link here.
 - Fair saga share between merchants (#29): each claim goes first to the merchants with the fewest
   orders in flight on that instance, oldest due first within a merchant, and no merchant has more
   than `payflow.saga.merchant-max-in-flight` in flight (`PAYFLOW_SAGA_MERCHANT_MAX_IN_FLIGHT`, by
-  default three quarters of `max-in-flight`). The gauge `payflow.saga.in_flight` counts them by
+  default a sixteenth of `max-in-flight`, 16; raise it for a single-merchant instance or a slow
+  provider). The gauge `payflow.saga.in_flight` counts them by
   merchant. Migration V40 replaces the `orders_due` index with `orders_merchant_due`
   `(merchant_id, next_attempt_at)`, built concurrently.
 - Provider bulkheads (#29): each dependency allows `payflow.dependencies.<name>.max-concurrent-calls`
@@ -57,8 +59,14 @@ notes on GitHub link here.
 - `bench/noisy.sh` and `bench/noisy_summary.py` (#29): quiet merchants' saga latency alone, next
   to a merchant offering five times its rate limit, and with that merchant's provider slow, five
   runs each, checked against a written bound (quiet p99 within 2 x solo + 100 ms, every quiet order
-  completed). On a 4-vCPU host with the default limits the bound does not hold yet: quiet p99 goes
-  from 35 ms to 2.1 s ([bench/results/week7-noisy.md](bench/results/week7-noisy.md)).
+  completed). With the first defaults (200/s, bursts of 400, 192 in flight per merchant) quiet p99
+  went from 35 ms to 2.1 s ([bench/results/week7-noisy.md](bench/results/week7-noisy.md)); with
+  admission sized to the instance it is 122-125 ms next to the noisy merchant and 57-63 ms with
+  its provider slow, against a bound of about 178 ms
+  ([bench/results/week7-noisy-sized.md](bench/results/week7-noisy-sized.md)).
+- A refused request's `429` body is written from prepared bytes with a fixed length instead of
+  through Jackson, and its counter is looked up once per merchant (#29). A refusal costs payflow
+  160-190 µs of CPU against 2.6-4.4 ms for a created order.
 - Split tender on `POST /v1/orders` (#27): `tenders`, 1-16 of `payment_method` and `amount`,
   instead of `payment_method`. The amounts must add up to the total in the order's currency, or
   the order is `400 invalid_argument` and nothing is written. Tenders are authorized in the order

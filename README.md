@@ -124,8 +124,9 @@ the end fails as `authorization_expired`, as does one whose hold the issuer drop
 nothing taken and the stock released.
 
 Each merchant's requests are rate limited on each instance: a token bucket of
-`PAYFLOW_RATE_LIMIT_BURST` (400) requests that refills at `PAYFLOW_RATE_LIMIT_RATE` (200) a
-second. Over it, a request is `429 rate_limited` with `Retry-After`, and has done nothing, so it
+`PAYFLOW_RATE_LIMIT_BURST` (50) requests that refills at `PAYFLOW_RATE_LIMIT_RATE` (50) a
+second, about a quarter of what a 4-vCPU instance completes, so one merchant at its limit cannot
+take the instance over. An instance that serves a single merchant should raise both. Over it, a request is `429 rate_limited` with `Retry-After`, and has done nothing, so it
 can be sent again with the same `Idempotency-Key`. Every authenticated response shows the quota in
 `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. One merchant's own limit is
 `PAYFLOW_RATELIMIT_MERCHANTS_<ID>_RATE` and `_BURST` (no underscore inside `RATELIMIT`: the
@@ -135,8 +136,9 @@ goes in a config file or `SPRING_APPLICATION_JSON` instead); refusals are counte
 
 Merchants also share the saga worker. Each claim hands free slots first to the merchants with the
 fewest orders in flight, and no merchant gets more than `PAYFLOW_SAGA_MERCHANT_MAX_IN_FLIGHT` of an
-instance's 256 (by default three quarters, 192), so a flash sale or a backlog stuck on a slow
-provider at one merchant leaves room for the others. `payflow_saga_in_flight` shows each merchant's
+instance's 256 (by default a sixteenth, 16), so a flash sale or a backlog stuck on a slow
+provider at one merchant leaves room for the others. A single-merchant instance, or a merchant
+whose provider is slow, wants it raised. `payflow_saga_in_flight` shows each merchant's
 count.
 
 A slow provider can't take the worker over either: each dependency allows 128 calls in flight per
@@ -366,20 +368,22 @@ the same type, which is why the comparison reruns the old build on the same mach
 
 `bench/noisy.sh` measures fairness on the same kind of VM, with the shipped limits: globex and
 initech send 20 orders/s each, alone, then next to acme offering 1,000/s, then with acme's
-provider answering 2 s late. Five 30 s runs of each, medians
-([bench/results/week7-noisy.md](bench/results/week7-noisy.md)):
+provider answering 2 s late. Five 30 s runs of each, medians, with the limits sized to the
+instance (50/s, bursts of 50, 16 in flight per merchant;
+[bench/results/week7-noisy-sized.md](bench/results/week7-noisy-sized.md)) and, for comparison,
+with the earlier ones (200/s, bursts of 400, 192 in flight;
+[bench/results/week7-noisy.md](bench/results/week7-noisy.md)):
 
-| Variant | acme created / refused per run | Quiet merchants' saga p50 | Saga p99 |
-|---|---|---|---|
-| Quiet merchants alone | - | 23 ms | 34-35 ms |
-| Next to acme | 6,400 / 23,600 | 1.0 s | 2.1-2.2 s |
-| Next to acme, its provider slow | 6,400 / 23,600 | 0.25 s | 0.87-0.89 s |
+| Variant | acme created / refused per run | Quiet merchants' saga p50 | Saga p99 | Before: saga p99 |
+|---|---|---|---|---|
+| Quiet merchants alone | - | 19 ms | 39 ms | 34-35 ms |
+| Next to acme | 1,549 / 28,450 | 31 ms | 122-125 ms | 2.1-2.2 s |
+| Next to acme, its provider slow | 1,549 / 28,450 | 25 ms | 57-63 ms | 0.87-0.89 s |
 
-The rate limit admits acme's burst plus 200/s and refuses the rest, nothing fails and every order
-completes, but the written bound (a quiet merchant's p99 within twice its solo p99 plus 100 ms)
-does not hold yet: this VM runs about 190 orders/s, so one merchant inside the default limit fills
-it on its own, and the quiet merchants' steps wait for the same CPU and connection pool. Closing
-that gap is the open task in week 7.
+The written bound (a quiet merchant's median p99 within twice its solo p99 plus 100 ms, here
+about 178 ms) holds, nothing fails and every order completes. Two of the five `noisy` runs were
+over it taken alone (180-185 and 285 ms). acme pays for the cap when its own provider is slow:
+16 in flight at about 4 s an order finish 4 a second, so its p99 grows to 34 s.
 
 `bench/timers.sh` on a 4-vCPU cloud VM, everything on one host: 10,000 order payment-expiry
 timers due within one second, fired by three payflow processes. Each run drained in 10.4-13.8 s

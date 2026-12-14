@@ -699,9 +699,11 @@ A slot is the place an order would take in that merchant's in-flight count, and 
 filled in slot order, so free capacity goes first to the merchants running the fewest orders and
 a merchant with ten thousand orders waiting takes turns with one that has a single order. Within
 a merchant the oldest due order goes first, so with one merchant this is the plain oldest-first
-claim. No merchant is offered more than `payflow.saga.merchant-max-in-flight` (by default three
-quarters of the 256) less what it is running: even when the slots fill with one merchant's orders
-stuck on a slow provider, a quarter stays for everyone else. Setting the cap to `max-in-flight`
+claim. No merchant is offered more than `payflow.saga.merchant-max-in-flight` (by default a sixteenth
+of the 256, so 16) less what it is running: even when one merchant's orders are stuck on a slow
+provider or arrive in a burst, they hold at most 16 slots and add at most 16 orders' work to the
+instance at once. The default was three quarters until the noisy-neighbour benchmark showed that
+slots were never the scarce thing; CPU was (see "A noisy neighbour" below). Setting the cap to `max-in-flight`
 turns it off and keeps the fair order. Like the API rate limit, the counts and the cap are per
 instance.
 
@@ -1753,7 +1755,7 @@ response without the other fails the build.
 | Webhook lease / shutdown grace | 60 s / 3 s | `payflow.webhooks.lease`, `shutdown-grace` |
 | Secret sealing keys | 32 bytes each, ids of 1-32 `a-z 0-9 _ -` | `payflow.secret-keys`, `SecretBox` |
 | Idempotency lock timeout / retention | 60 s / 24 h | `payflow.idempotency.*` |
-| API requests per merchant per instance | bursts of 400, refilling at 200 a second; 0.001-1,000,000 a second, bursts of 1-1,000,000 | `payflow.rate-limit.*`, `RateLimiter` |
+| API requests per merchant per instance | bursts of 50, refilling at 50 a second; 0.001-1,000,000 a second, bursts of 1-1,000,000 | `payflow.rate-limit.*`, `RateLimiter` |
 | `X-Request-Id` accepted | 1-64 of `A-Z a-z 0-9 . _ -`, else replaced | `RequestIds` |
 | API key length | 256 characters | `ApiKeys` |
 | Merchant id | 1-64 of `a-z 0-9 _ -` | `ApiKeys`, `orders_merchant_format` |
@@ -1770,7 +1772,7 @@ response without the other fails the build.
 | Re-authorization lead | 1 day before the authorization lapses, once per order; 0 is off, and it must be shorter than the lifetime | `payflow.holds.reauthorize-before` |
 | Wait for in-flight steps at shutdown | 5 s | `payflow.saga.shutdown-grace` |
 | Orders claimed per poll / in flight | 64 / 256 | `payflow.saga.batch-size`, `max-in-flight` |
-| One merchant's orders in flight | three quarters of `max-in-flight` (192), 1 to `max-in-flight` | `payflow.saga.merchant-max-in-flight` |
+| One merchant's orders in flight | a sixteenth of `max-in-flight` (16), 1 to `max-in-flight` | `payflow.saga.merchant-max-in-flight` |
 | Backoff | 200 ms base, 30 s cap, full jitter | `payflow.saga.backoff-*` |
 | Forward step limit | 8 attempts or 2 min | `payflow.saga.max-attempts`, `step-timeout` |
 | Delay before resolving an unknown outcome | 2 s | `payflow.saga.unknown-outcome-delay` |
@@ -1802,7 +1804,11 @@ reveals neither which merchant matched nor how much of a hash did.
 
 `RateLimitFilter` runs right after authentication, so it knows the merchant, and before the body
 is read or an idempotency key claimed, so a refused request costs a hash and a compare-and-set
-and leaves nothing behind. Each merchant has a token bucket (`RateLimiter`): `burst` tokens when
+and leaves nothing behind. The refusal's body is written from bytes prepared at startup, with its
+length set, rather than through Jackson, and the per-merchant counter is cached: a merchant far
+over its limit sends many refused requests for every admitted one. Measured, a refusal costs
+payflow 160-190 µs of CPU against 2.6-4.4 ms for a created order; most of what is left is the HTTP
+exchange itself ([week7-noisy-sized.md](../bench/results/week7-noisy-sized.md)). Each merchant has a token bucket (`RateLimiter`): `burst` tokens when
 full, refilling at `rate` a second, one token per request. It is kept as the generic cell rate
 algorithm, which is the same bucket written as one number: the instant the bucket would be empty
 if nothing else arrived. A request moves that instant one interval (`1/rate`) later with a
@@ -1825,9 +1831,11 @@ already stored is a request like any other: it takes a token, and it is refused 
 The buckets are per instance and in memory. n instances behind a balancer give a merchant up to
 n times its limit, and a restart refills its buckets. That is the price of a check that costs no
 round trip: the limit is there to keep one merchant from crowding out the others on an instance,
-which is what an instance-local bucket does, not to meter a contract. The defaults (200 a second,
-bursts of 400) sit well above what one checkout flow needs and well below what one instance
-serves; `payflow.rate-limit.merchants.<id>` sets a merchant's own, and naming a merchant without
+which is what an instance-local bucket does, not to meter a contract. The defaults (50 a second,
+bursts of 50) are sized to the instance: a 4-vCPU instance completes about 190 orders a second, so
+one merchant at its limit takes about a quarter and cannot crowd out the rest. They were 200 and
+400 until the noisy-neighbour benchmark showed one merchant inside that limit saturating the
+instance. An instance that serves a single merchant should raise them to what it can run; `payflow.rate-limit.merchants.<id>` sets a merchant's own, and naming a merchant without
 a key fails at startup. Tests run with the default out of the way and a merchant `tight` at one
 request per 1,000 s, so `OpenApiContractTest` sees a real 429 on any route, its headers against the
 spec, and that it left no order and no idempotency key.
@@ -2014,7 +2022,7 @@ week 7's work.
 `bench/noisy.sh` asks whether the week 7 limits keep one merchant's load away from the others. It
 runs payflow with its shipped limits and plays `bench/noisy.js` in three variants, interleaved,
 five times each: two quiet merchants at 20 orders/s alone (`solo`); the same next to a merchant
-offering 1,000/s, five times its API rate limit (`noisy`); and that again with the noisy
+offering 1,000/s, far over its API rate limit (`noisy`); and that again with the noisy
 merchant's provider answering 2 s late while the load runs (`slow`). The noisy merchant is routed
 to the secondary provider in every variant, so the quiet merchants always pay through the primary
 and the variants differ only in what runs beside them. Each merchant's saga latency comes from
@@ -2035,7 +2043,7 @@ On the 4-vCPU VM, everything on one host, at 4e0e19e
 The admission side does what it says: the noisy merchant creates its burst of 400 plus 200 a
 second, 6,400 orders a run, and about 23,600 requests are refused with `429`; no request fails
 and every order, the noisy merchant's included, completes. The bound does not hold. The VM's
-ceiling is about 190 orders/s (175-200 in week 6's runs), below the default per-merchant limit,
+ceiling is about 190 orders/s (175-200 in week 6's runs), below the then-default limit of 200 a second,
 so one merchant inside its limit saturates the instance. The fair claim hands the quiet merchants
 their slots, but each of their steps then queues for the same CPU and the same 40 connections as
 the noisy merchant's 192 orders in flight. Single diagnostic runs show where the gap is: a cap of
@@ -2045,10 +2053,39 @@ ceiling shared evenly; and halving the rate limit still leaves 1.4-1.5 s, becaus
 the refusals themselves cost the same CPU. With a slow provider the quiet merchants fare better
 than with a fast one: the noisy merchant's orders wait in the bulkhead instead of spending CPU.
 
-So the per-merchant shares are fair, but admission is not sized to what an instance can run. A
-merchant's admitted rate has to leave the instance headroom, and a refusal has to cost much less
-than an order, before a quiet merchant's p99 can stay near its solo value. That is the task added
-to week 7 after this measurement.
+So the per-merchant shares were fair, but admission was not sized to what an instance can run.
+
+**Sized admission.** The defaults are now a rate limit of 50 a second with bursts of 50, about a
+quarter of what the instance completes, and a saga cap of 16 per merchant; refusals are written
+from prepared bytes. Rerun the same way at 5c5dd8d
+([week7-noisy-sized.md](../bench/results/week7-noisy-sized.md)):
+
+| Variant | Quiet saga p50 | Quiet saga p99 | Limit | Noisy merchant's saga p99 |
+|---|---|---|---|---|
+| solo | 19 ms | 39 ms | - | - |
+| noisy | 31 ms | 122-125 ms | 178-179 ms | 366 ms |
+| slow | 25 ms | 57-63 ms | 178-179 ms | 34 s |
+
+The bound holds on the medians. It is not a guarantee for every run: the quiet p99 in the five
+`noisy` runs was 98, 103-110, 121-125, 180-185 and 285 ms, so two runs alone were over, on a VM
+whose solo p99 itself moved between 24 and 43 ms. The noisy merchant creates exactly its burst
+plus 50 a second (1,549 orders a run) and is refused about 28,450 times a run.
+
+Single diagnostic runs show which part did the work. The rate limit alone is not enough: with the
+cap left at 192 the quiet p99 was 439-454 ms. With the noisy merchant sending exactly its limit and
+nothing refused, a cap of 32 already gave 73 ms. What remains is the refusal flood, about 950 a
+second, and the load generator sending it shares the 4 vCPUs too: k6 spends 0.43 of a core per
+1,000 requests a second, twice what payflow spends refusing them. A refusal costs payflow
+160-190 µs against 2.6-4.4 ms for an order, already 15-25 times cheaper; the prepared body saved
+only a few percent of that. The lever that mattered was admitting less: a cap of 16 keeps the
+noisy merchant's admitted orders and bursts from adding to the contention.
+
+The cap has a price, and the noisy merchant pays it. With its provider 2 s late, each of its
+orders spends about 4 s in authorize and capture, so 16 in flight finish about 4 a second against
+50 admitted and its p99 grows to 34 s while the backlog drains; the quiet merchants don't notice.
+An instance serving one merchant, or a merchant whose provider is slow, wants
+`payflow.saga.merchant-max-in-flight` raised, up to `max-in-flight`, and the rate limit raised to
+what the instance runs.
 
 ## Growing past one database
 
