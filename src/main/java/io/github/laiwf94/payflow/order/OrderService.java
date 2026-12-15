@@ -2,6 +2,8 @@ package io.github.laiwf94.payflow.order;
 
 import io.github.laiwf94.payflow.money.InvalidMoneyException;
 import io.github.laiwf94.payflow.money.Money;
+import io.github.laiwf94.payflow.observability.TraceContext;
+import io.github.laiwf94.payflow.observability.Traces;
 import io.github.laiwf94.payflow.order.OrderTransitions.Tender;
 import io.github.laiwf94.payflow.saga.SagaWorker;
 import java.time.Clock;
@@ -125,6 +127,7 @@ public class OrderService {
             address,
             split.getFirst().method(),
             correlationId,
+            Traces.current().map(TraceContext::header).orElse(null),
             clock.instant());
     if (!transitions.create(order, split)) {
       throw new ReferenceInUse(

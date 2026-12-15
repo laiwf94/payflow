@@ -1,5 +1,7 @@
 package io.github.laiwf94.payflow.timeline;
 
+import io.github.laiwf94.payflow.observability.TraceContext;
+import io.github.laiwf94.payflow.observability.Traces;
 import io.github.laiwf94.payflow.outbox.OutboxRelay;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -111,11 +113,17 @@ class TimelineConsumer {
         MDC.put("correlation_id", correlationId);
       }
       MDC.put("order_id", e.orderId().toString());
+      Traces.Scope trace =
+          Traces.open(
+              TraceContext.parse(header(records.get(i), TraceContext.HEADER))
+                  .map(TraceContext::child)
+                  .orElseGet(TraceContext::root));
       try {
         // An event repeated within the batch was applied by its first copy only.
         boolean fresh = applied.contains(e.eventId()) && logged.add(e.eventId());
         log.debug("{} {} for order", fresh ? "applied" : "skipped duplicate", e.eventType());
       } finally {
+        trace.close();
         MDC.remove("correlation_id");
         MDC.remove("order_id");
       }

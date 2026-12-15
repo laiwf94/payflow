@@ -29,7 +29,7 @@ An order row is both the business record and the saga's durable state:
 | `lease_token`, `lease_until` | Which worker holds the order, and until when. |
 | `capture_mode`, `capture_requested`, `authorization_expires_at` | Who captures (`automatic`, or `manual` on the merchant's request), whether a manual order's capture was asked for, and when the authorization's hold on the card lapses (see [Capturing later](#capturing-later)). |
 | `cancel_requested`, `cancel_reason` | A cancel was asked for, and why: `requested` by the merchant, `reservation_expired` or `payment_expired` by a hold running out (see [Holds that run out](#holds-that-run-out)). |
-| `failure_code`, `failure_message`, `correlation_id`, `version` | Outcomes, tracing and an update counter. |
+| `failure_code`, `failure_message`, `correlation_id`, `traceparent`, `version` | Outcomes, tracing (see [Following an order's trace](#following-an-orders-trace)) and an update counter. |
 
 Money is a `long` count of minor units plus a `java.util.Currency`, never `double` or
 `BigDecimal`: 1999 EUR is 19.99 euro, 500 JPY is 500 yen. Amounts are between 1 and 99,999,999,
@@ -1650,6 +1650,35 @@ stalls and one that trickles in chunks, a 4 MiB body (by length, until close and
 chunk that claims 2^60 bytes, bad chunk sizes and lengths, a head that never ends (endless
 interim answers, header or status line), a non-HTTP answer, and TLS with SNI checked on the server
 and a certificate for the wrong name. `AddressPolicyTest` covers every range.
+
+## Following an order's trace
+
+Every API request is a span in a [W3C Trace Context](https://www.w3.org/TR/trace-context/) trace:
+a child of the caller's `traceparent` when it sent a valid one, otherwise the root of a new trace.
+An order stores the `traceparent` of the request that created it (`orders.traceparent`, V41), and
+everything done for it later joins that trace with a span of its own:
+
+- each pass of the saga worker over the order, and each pass of the refund worker over one of its
+  refunds;
+- each call those passes make to a provider, which carries the call's `traceparent` header;
+- each event in the outbox (`outbox.traceparent`), which the relay sends as a Kafka header of the
+  same name, and the consumer's handling of that record.
+
+The ids go into the logging context as `trace_id` and `span_id`, so structured log lines carry them
+as fields and plain ones (with `PAYFLOW_LOG_FORMAT` empty) print them after the thread name.
+Searching logs for one trace id finds the request, every saga pass, every provider call's
+outcome and the consumer's lines for that order, and the provider's own logs can be joined on
+the same id.
+
+`TraceContext` is about 150 lines with no library behind it. It reads version `00` exactly and
+later versions by their first four fields, refuses upper-case hex, all-zero ids and version `ff`
+(any of which starts a new trace rather than failing the request), keeps only the `sampled` and
+`random` flags, and always writes version `00`. New traces are marked sampled, since every
+operation is logged, and random, since both ids are uniformly random. payflow records no spans of
+its own and exports nothing; a span id names a unit of work so that log lines and the systems
+payflow calls can be joined and ordered, without an agent or a collector in the process.
+`tracestate` is neither read nor sent. Orders and events written before V41 have no stored context
+and start a new trace each time they are worked on.
 
 ## Idempotency keys
 

@@ -143,6 +143,7 @@ class OutboxRelayTest {
         o.stepStartedAt(),
         o.nextAttemptAt(),
         o.correlationId(),
+        o.traceparent(),
         v,
         o.createdAt(),
         o.updatedAt());

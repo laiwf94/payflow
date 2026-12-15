@@ -221,6 +221,35 @@ class OrderSchemaTest {
   }
 
   @Test
+  void aStoredTraceparentIsAVersion00HeaderInLowerCase() {
+    UUID id = insertPending();
+    String valid = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    for (String bad :
+        List.of(
+            valid.toUpperCase(java.util.Locale.ROOT),
+            "01" + valid.substring(2),
+            valid + "-00",
+            valid.substring(0, 54),
+            "")) {
+      assertThatThrownBy(
+              () ->
+                  jdbc.sql("UPDATE orders SET traceparent = :t WHERE id = :id")
+                      .param("t", bad)
+                      .param("id", id)
+                      .update())
+          .as(bad)
+          .hasMessageContaining("orders_traceparent");
+    }
+    assertThat(
+            jdbc.sql("UPDATE orders SET traceparent = :t WHERE id = :id")
+                .param("t", valid)
+                .param("id", id)
+                .update())
+        .isEqualTo(1);
+    assertThat(repo.findById(id).orElseThrow().traceparent()).isEqualTo(valid);
+  }
+
+  @Test
   void rejectsMalformedColumns() {
     assertThatThrownBy(
             () ->
@@ -477,6 +506,7 @@ class OrderSchemaTest {
             Instant.now(),
             Instant.now(),
             "corr",
+            null,
             0,
             Instant.now(),
             Instant.now()));

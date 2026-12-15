@@ -1,5 +1,7 @@
 package io.github.laiwf94.payflow.outbox;
 
+import io.github.laiwf94.payflow.observability.TraceContext;
+import io.github.laiwf94.payflow.observability.Traces;
 import io.github.laiwf94.payflow.order.CaptureMode;
 import io.github.laiwf94.payflow.order.Order;
 import io.github.laiwf94.payflow.order.OrderState;
@@ -118,8 +120,9 @@ public class OutboxWriter {
     jdbc.sql(
             """
             INSERT INTO outbox (event_id, aggregate_id, aggregate_seq, event_type, payload,
-                correlation_id, created_at)
-            VALUES (:eventId, :aggregateId, :seq, :type, CAST(:payload AS jsonb), :correlationId, :now)
+                correlation_id, traceparent, created_at)
+            VALUES (:eventId, :aggregateId, :seq, :type, CAST(:payload AS jsonb), :correlationId,
+                :traceparent, :now)
             """)
         .param("eventId", eventId)
         .param("aggregateId", order.id())
@@ -127,6 +130,7 @@ public class OutboxWriter {
         .param("type", type)
         .param("payload", write(payload))
         .param("correlationId", order.correlationId())
+        .param("traceparent", traceparent(order))
         .param("now", now.atOffset(ZoneOffset.UTC))
         .update();
     TransactionSynchronizationManager.registerSynchronization(
@@ -137,6 +141,18 @@ public class OutboxWriter {
           }
         });
     return eventId;
+  }
+
+  /**
+   * The event's own span in the order's trace, whoever writes it: the saga, the refund worker, or a
+   * request about the order. An order created before trace context was recorded has none, and its
+   * event goes in the current one, if any.
+   */
+  static String traceparent(Order order) {
+    return TraceContext.parse(order.traceparent())
+        .or(Traces::current)
+        .map(c -> c.child().header())
+        .orElse(null);
   }
 
   private String write(Object value) {

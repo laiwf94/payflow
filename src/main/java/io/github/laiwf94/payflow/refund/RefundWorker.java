@@ -1,5 +1,6 @@
 package io.github.laiwf94.payflow.refund;
 
+import io.github.laiwf94.payflow.observability.Traces;
 import io.github.laiwf94.payflow.order.Order;
 import io.github.laiwf94.payflow.order.OrderRepository;
 import io.github.laiwf94.payflow.saga.Backoff;
@@ -120,6 +121,7 @@ public class RefundWorker implements SmartLifecycle {
     MDC.put("refund_id", refund.id().toString());
     MDC.put("order_id", refund.orderId().toString());
     inFlight.put(refund.id(), token);
+    Traces.Scope trace = null;
     try {
       if (draining) {
         handBack(claim);
@@ -129,6 +131,8 @@ public class RefundWorker implements SmartLifecycle {
         log.info("resuming refund after a lease that was not released");
       }
       Order order = orders.findById(refund.orderId()).orElseThrow();
+      // The refund's provider calls join the order's trace, like the rest of its money movement.
+      trace = Traces.openChildOf(order.traceparent());
       if (refund.allocations().isEmpty()) {
         // An older binary created it; split it now, under the order's lock, before any call.
         Optional<Refund> split =
@@ -160,6 +164,9 @@ public class RefundWorker implements SmartLifecycle {
       }
       throw new IllegalStateException("refund " + refund.id() + " did not settle its shares");
     } finally {
+      if (trace != null) {
+        trace.close();
+      }
       inFlight.remove(refund.id());
       MDC.remove("refund_id");
       MDC.remove("order_id");

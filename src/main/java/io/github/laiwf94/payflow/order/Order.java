@@ -12,6 +12,8 @@ import java.util.UUID;
  * asked for the capture; {@code authorizationExpiresAt} is set when the payment is authorized.
  * {@code reauthorizationRequested} is set, on a manual-capture order only, when its authorization
  * nears expiry, and {@code reauthorizedAt} once the authorization was extended, at most once.
+ * {@code traceparent} is the W3C trace context of the request that created it, or null on an order
+ * created before it was recorded.
  */
 public record Order(
     UUID id,
@@ -41,6 +43,7 @@ public record Order(
     Instant stepStartedAt,
     Instant nextAttemptAt,
     String correlationId,
+    String traceparent,
     long version,
     Instant createdAt,
     Instant updatedAt) {
@@ -110,6 +113,36 @@ public record Order(
       String paymentMethod,
       String correlationId,
       Instant now) {
+    return create(
+        id,
+        merchantId,
+        merchantReference,
+        captureMode,
+        amount,
+        items,
+        shippingAddress,
+        paymentMethod,
+        correlationId,
+        null,
+        now);
+  }
+
+  /**
+   * A new order in {@code PENDING}, due immediately, captured as {@code captureMode} says, in the
+   * trace {@code traceparent} names (null for none).
+   */
+  public static Order create(
+      UUID id,
+      String merchantId,
+      String merchantReference,
+      CaptureMode captureMode,
+      Money amount,
+      List<LineItem> items,
+      ShippingAddress shippingAddress,
+      String paymentMethod,
+      String correlationId,
+      String traceparent,
+      Instant now) {
     return new Order(
         id,
         merchantId,
@@ -138,6 +171,7 @@ public record Order(
         now,
         now,
         correlationId,
+        traceparent,
         0,
         now,
         now);

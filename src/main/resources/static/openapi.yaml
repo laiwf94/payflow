@@ -26,6 +26,8 @@ info:
 
     Every response carries `X-Request-Id`: the caller's own if it sent a plain one, otherwise a
     fresh one. It is also the `request_id` of an error and follows the order into its events.
+    A W3C `traceparent` header puts the request in the caller's trace, which then follows an
+    order it creates through every provider call and event.
 
     Each merchant's requests are limited by a token bucket on every instance: up to a burst at
     once, refilling at a steady rate (by default 400 and 200 a second). Every authenticated
@@ -67,6 +69,7 @@ paths:
         repeated parameters are refused rather than ignored.
       parameters:
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
         - name: limit
           in: query
           description: Orders per page, 1-100.
@@ -133,6 +136,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: true
         content:
@@ -176,6 +180,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '200':
           description: The order.
@@ -201,6 +206,7 @@ paths:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '202':
           description: Cancel requested.
@@ -245,6 +251,7 @@ paths:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '202':
           description: Capture requested.
@@ -282,6 +289,7 @@ paths:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '202':
           description: Refund started, or already pending; the order as it is now.
@@ -327,6 +335,7 @@ paths:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: true
         content:
@@ -365,6 +374,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '200':
           description: Every refund of the order, in every state.
@@ -394,6 +404,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '200':
           description: Events in order.
@@ -429,6 +440,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: true
         content:
@@ -471,6 +483,7 @@ paths:
       description: Every endpoint the merchant has, at most 16, so there are no pages.
       parameters:
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '200':
           description: The endpoints, without their secrets.
@@ -498,6 +511,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/WebhookEndpointId'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '200':
           description: The endpoint, without its secret.
@@ -527,6 +541,7 @@ paths:
         - $ref: '#/components/parameters/WebhookEndpointId'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: true
         content:
@@ -568,6 +583,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/WebhookEndpointId'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '200':
           description: Deleted.
@@ -607,6 +623,7 @@ paths:
         - $ref: '#/components/parameters/WebhookEndpointId'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: false
         content:
@@ -653,6 +670,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/WebhookEndpointId'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
         - name: limit
           in: query
           description: Deliveries per page, 1-100.
@@ -718,6 +736,7 @@ paths:
         - $ref: '#/components/parameters/WebhookEndpointId'
         - $ref: '#/components/parameters/WebhookDeliveryId'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '200':
           description: The delivery.
@@ -749,6 +768,7 @@ paths:
         - $ref: '#/components/parameters/WebhookEndpointId'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: true
         content:
@@ -808,6 +828,7 @@ paths:
         - $ref: '#/components/parameters/WebhookEndpointId'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
       responses:
         '202':
           description: Queued.
@@ -883,6 +904,16 @@ components:
       schema:
         type: string
         pattern: '^[A-Za-z0-9._-]{1,64}$'
+    Traceparent:
+      name: traceparent
+      in: header
+      required: false
+      description: >-
+        W3C Trace Context. The request becomes a span in this trace, and an order it creates
+        keeps that span: its provider calls and events carry the trace on. A missing or invalid
+        value starts a new trace; it is never an error.
+      schema:
+        type: string
   headers:
     RequestId:
       required: true

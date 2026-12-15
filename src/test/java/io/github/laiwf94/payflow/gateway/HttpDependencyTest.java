@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sun.net.httpserver.HttpServer;
 import io.github.laiwf94.payflow.money.Money;
+import io.github.laiwf94.payflow.observability.TraceContext;
+import io.github.laiwf94.payflow.observability.Traces;
 import io.github.laiwf94.payflow.sim.SimulatorKey;
 import io.github.laiwf94.payflow.support.MutableClock;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -16,7 +18,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -40,6 +44,7 @@ class HttpDependencyTest {
   private final AtomicReference<Integer> status = new AtomicReference<>(200);
   private final AtomicReference<String> body = new AtomicReference<>("{}");
   private final AtomicReference<String> seenAuth = new AtomicReference<>();
+  private final AtomicReference<String> seenTrace = new AtomicReference<>();
   private final AtomicReference<String> retryAfter = new AtomicReference<>();
   private final MutableClock clock = new MutableClock(Instant.parse("2026-12-14T09:00:00Z"));
   private final AtomicInteger requests = new AtomicInteger();
@@ -53,6 +58,7 @@ class HttpDependencyTest {
         ex -> {
           requests.incrementAndGet();
           seenAuth.set(ex.getRequestHeaders().getFirst("Authorization"));
+          seenTrace.set(ex.getRequestHeaders().getFirst("traceparent"));
           byte[] b = body.get().getBytes(StandardCharsets.UTF_8);
           String wait = retryAfter.get();
           if (wait != null) {
@@ -118,6 +124,35 @@ class HttpDependencyTest {
     CallResult<PaymentInfo> r = gateway(base()).capture("k", "pay_1", 1);
     assertThat(r.getClass().getSimpleName()).isEqualTo(kind);
     assertThat(seenAuth.get()).isEqualTo("Bearer secret-key");
+  }
+
+  @Test
+  void eachCallIsANewSpanUnderTheCurrentOne() {
+    status.set(503);
+    TraceContext step = TraceContext.root();
+    Traces.Scope scope = Traces.open(step);
+    Set<String> spans = new HashSet<>();
+    try {
+      for (int i = 0; i < 3; i++) {
+        gateway(base()).capture("k", "pay_1", 1);
+        TraceContext sent = TraceContext.parse(seenTrace.get()).orElseThrow();
+        assertThat(sent.traceId()).isEqualTo(step.traceId());
+        assertThat(sent.flags()).isEqualTo(step.flags());
+        assertThat(sent.spanId()).isNotEqualTo(step.spanId());
+        spans.add(sent.spanId());
+      }
+    } finally {
+      scope.close();
+    }
+    assertThat(spans).hasSize(3);
+  }
+
+  @Test
+  void aCallOutsideATraceSendsNoTraceparent() {
+    status.set(503);
+    gateway(base()).capture("k", "pay_1", 1);
+    assertThat(requests.get()).isEqualTo(1);
+    assertThat(seenTrace.get()).isNull();
   }
 
   @Test

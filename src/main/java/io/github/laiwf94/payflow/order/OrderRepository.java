@@ -62,10 +62,12 @@ public class OrderRepository {
                 """
                 INSERT INTO orders (id, merchant_id, merchant_reference, state, amount_minor,
                     currency, items, shipping_address, payment_method, capture_mode,
-                    step_started_at, next_attempt_at, correlation_id, created_at, updated_at)
+                    step_started_at, next_attempt_at, correlation_id, traceparent, created_at,
+                    updated_at)
                 VALUES (:id, :merchant, :reference, :state, :amount, :currency,
                     CAST(:items AS jsonb), CAST(:address AS jsonb), :method, :captureMode,
-                    :stepStartedAt, :nextAttemptAt, :correlationId, :createdAt, :updatedAt)
+                    :stepStartedAt, :nextAttemptAt, :correlationId, :traceparent, :createdAt,
+                    :updatedAt)
                 ON CONFLICT (merchant_id, merchant_reference) DO NOTHING
                 """)
             .param("id", o.id())
@@ -81,6 +83,7 @@ public class OrderRepository {
             .param("stepStartedAt", ts(o.stepStartedAt()))
             .param("nextAttemptAt", ts(o.nextAttemptAt()))
             .param("correlationId", o.correlationId())
+            .param("traceparent", o.traceparent())
             .param("createdAt", ts(o.createdAt()))
             .param("updatedAt", ts(o.updatedAt()))
             .update()
@@ -565,6 +568,7 @@ public class OrderRepository {
         instant(rs, "step_started_at"),
         instant(rs, "next_attempt_at"),
         rs.getString("correlation_id"),
+        rs.getString("traceparent"),
         rs.getLong("version"),
         instant(rs, "created_at"),
         instant(rs, "updated_at"));

@@ -1,5 +1,6 @@
 package io.github.laiwf94.payflow.outbox;
 
+import io.github.laiwf94.payflow.observability.TraceContext;
 import io.github.laiwf94.payflow.saga.CrashPoints;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -82,7 +83,7 @@ public class OutboxRelay implements SmartLifecycle {
   static final String BACKLOG_SQL =
       """
       SELECT id, event_id, aggregate_id, aggregate_seq, event_type, payload::text AS payload,
-             correlation_id, created_at
+             correlation_id, traceparent, created_at
       FROM outbox
       WHERE published_at IS NULL AND created_at >= :horizon AND aggregate_id = ANY(:heads)
       ORDER BY aggregate_id, aggregate_seq
@@ -103,6 +104,7 @@ public class OutboxRelay implements SmartLifecycle {
       String type,
       String payload,
       String correlationId,
+      String traceparent,
       Instant createdAt) {}
 
   private final JdbcClient jdbc;
@@ -186,6 +188,7 @@ public class OutboxRelay implements SmartLifecycle {
                         rs.getString("event_type"),
                         rs.getString("payload"),
                         rs.getString("correlation_id"),
+                        rs.getString("traceparent"),
                         rs.getObject("created_at", OffsetDateTime.class).toInstant()))
             .list();
     List<CompletableFuture<?>> sends = new ArrayList<>(rows.size());
@@ -195,6 +198,9 @@ public class OutboxRelay implements SmartLifecycle {
       record.headers().add(HEADER_EVENT_ID, bytes(r.eventId().toString()));
       record.headers().add(HEADER_EVENT_TYPE, bytes(r.type()));
       record.headers().add(HEADER_CORRELATION_ID, bytes(r.correlationId()));
+      if (r.traceparent() != null) {
+        record.headers().add(TraceContext.HEADER, bytes(r.traceparent()));
+      }
       sends.add(kafka.send(record));
     }
     try {

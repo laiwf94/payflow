@@ -1,5 +1,7 @@
 package io.github.laiwf94.payflow.gateway;
 
+import io.github.laiwf94.payflow.observability.TraceContext;
+import io.github.laiwf94.payflow.observability.Traces;
 import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -125,6 +127,8 @@ final class HttpDependency {
       if (correlationId != null) {
         req.header("X-Request-Id", correlationId);
       }
+      // Each call is a span of its own under the step that makes it.
+      Traces.outgoing().ifPresent(t -> req.header(TraceContext.HEADER, t));
       if (body != null) {
         req.contentType(MediaType.APPLICATION_JSON).body(body);
       }

@@ -131,3 +131,8 @@ logging:
   structured:
     format:
       console: ${PAYFLOW_LOG_FORMAT:logstash}
+  # Structured lines (the default) carry every MDC entry as a field, trace_id and span_id
+  # included. With PAYFLOW_LOG_FORMAT set empty the lines are plain text, and this puts the trace
+  # and span ids of the W3C traceparent on each one, before the logger name.
+  pattern:
+    correlation: "[%X{trace_id:-},%X{span_id:-}] "

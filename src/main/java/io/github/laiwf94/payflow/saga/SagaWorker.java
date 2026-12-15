@@ -1,5 +1,6 @@
 package io.github.laiwf94.payflow.saga;
 
+import io.github.laiwf94.payflow.observability.Traces;
 import io.github.laiwf94.payflow.order.Claim;
 import io.github.laiwf94.payflow.order.Order;
 import io.github.laiwf94.payflow.order.OrderRepository;
@@ -230,6 +231,8 @@ public class SagaWorker implements SmartLifecycle {
     boolean pendingRecovery = claim.recovered();
     MDC.put("order_id", claim.order().id().toString());
     MDC.put("correlation_id", claim.order().correlationId());
+    // One span per pass over the order, in the trace of the request that created it.
+    Traces.Scope trace = Traces.openChildOf(claim.order().traceparent());
     inFlight.put(claim.order().id(), token);
     try {
       if (claim.recovered()) {
@@ -247,6 +250,7 @@ public class SagaWorker implements SmartLifecycle {
     } finally {
       inFlight.remove(claim.order().id());
       finished(claim.order().merchantId());
+      trace.close();
       MDC.remove("order_id");
       MDC.remove("correlation_id");
     }
