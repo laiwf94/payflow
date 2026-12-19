@@ -1509,7 +1509,7 @@ components:
               type: string
               enum:
                 [out_of_stock, inventory_rejected, payment_declined, authorization_expired,
-                 capture_failed, shipping_failed, step_timeout]
+                 capture_failed, shipping_failed, step_timeout, operator_resolved]
             message:
               type: string
         refunds:

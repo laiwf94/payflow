@@ -60,6 +60,9 @@ server:
   port: ${PAYFLOW_PORT:8080}
 payflow:
   api-keys: ${PAYFLOW_API_KEYS:}
+  # Keys for the operator API on the management port (/ops/*), as operator:sha256hex pairs like
+  # PAYFLOW_API_KEYS ('payflow keygen <operator>' makes one). Unset switches the operator API off.
+  operator-keys: ${PAYFLOW_OPERATOR_KEYS:}
   # Signs the order listing's cursors. Every instance needs the same value; a comma-separated list
   # rotates it (the first signs, all verify). Unset means a random per-process secret.
   cursor-secrets: ${PAYFLOW_CURSOR_SECRETS:}

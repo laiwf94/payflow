@@ -848,7 +848,8 @@ class OpenApiContractTest {
 
   /**
    * Every code an order can fail with: those the steps fail it with ({@code StepOutcome.Fail}) and
-   * the one the worker gives a step that ran out of attempts or time.
+   * the one the worker gives a step that ran out of attempts or time, and the one an operator's
+   * resolve gives ({@code OperatorActions.RESOLVED_CODE}).
    */
   static final List<String> ORDER_FAILURE_CODES =
       List.of(
@@ -858,7 +859,8 @@ class OpenApiContractTest {
           "authorization_expired",
           "capture_failed",
           "shipping_failed",
-          "step_timeout");
+          "step_timeout",
+          "operator_resolved");
 
   @Test
   @SuppressWarnings("unchecked")

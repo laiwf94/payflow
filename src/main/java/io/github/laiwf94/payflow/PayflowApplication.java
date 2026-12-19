@@ -4,8 +4,13 @@ import io.github.laiwf94.payflow.security.ApiKeys;
 import io.github.laiwf94.payflow.sim.SimulatorApplication;
 import java.util.Arrays;
 import org.springframework.boot.SpringApplication;
-import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfigurationExcludeFilter;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.context.TypeExcludeFilter;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.annotation.FilterType;
 
 /**
  * Payment orchestration service: turns an order into inventory, payment and shipping calls.
@@ -13,7 +18,21 @@ import org.springframework.context.ConfigurableApplicationContext;
  * <p>{@code payflow simulator [args]} runs only the fake providers, as their own process. {@code
  * payflow keygen <merchant>} prints a new API key and the {@code PAYFLOW_API_KEYS} entry for it.
  */
-@SpringBootApplication
+@SpringBootConfiguration
+@EnableAutoConfiguration
+// @SpringBootApplication's scan, less the operator API's web package: those beans belong to the
+// management server's context (OpsContextConfiguration), and scanning them here would map the
+// operator API on the public port.
+@ComponentScan(
+    excludeFilters = {
+      @ComponentScan.Filter(type = FilterType.CUSTOM, classes = TypeExcludeFilter.class),
+      @ComponentScan.Filter(
+          type = FilterType.CUSTOM,
+          classes = AutoConfigurationExcludeFilter.class),
+      @ComponentScan.Filter(
+          type = FilterType.REGEX,
+          pattern = "io\\.github\\.laiwf94\\.payflow\\.ops\\.web\\..*")
+    })
 public class PayflowApplication {
 
   public static void main(String[] args) {

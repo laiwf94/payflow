@@ -50,17 +50,29 @@ public final class ApiKeys {
       throw new IllegalArgumentException(
           "no API keys configured: set PAYFLOW_API_KEYS (run 'payflow keygen <merchant>')");
     }
+    return parse(spec, "merchant");
+  }
+
+  /**
+   * Parses {@code name:sha256hex} pairs the way {@link #parse(String)} does, for keys that belong
+   * to something other than merchants, such as operators. {@code kind} names the owner in errors.
+   */
+  public static ApiKeys parse(String spec, String kind) {
+    if (spec == null || spec.isBlank()) {
+      throw new IllegalArgumentException("no " + kind + " keys given");
+    }
     List<Entry> out = new ArrayList<>();
     for (String part : Pattern.compile(",").splitAsStream(spec).toList()) {
       String p = part.trim();
       int colon = p.indexOf(':');
       if (colon < 0) {
-        throw new IllegalArgumentException("API key entries look like merchant:sha256hex");
+        throw new IllegalArgumentException(
+            "API key entries look like " + kind + ":sha256hex, not " + redact(p));
       }
       String merchant = p.substring(0, colon);
       String hash = p.substring(colon + 1).toLowerCase(java.util.Locale.ROOT);
       if (!MERCHANT.matcher(merchant).matches()) {
-        throw new IllegalArgumentException("merchant ids are 1-64 chars of a-z, 0-9, _ and -");
+        throw new IllegalArgumentException(kind + " ids are 1-64 chars of a-z, 0-9, _ and -");
       }
       if (!HASH.matcher(hash).matches()) {
         throw new IllegalArgumentException("key hash for " + merchant + " is not 64 hex digits");
@@ -70,7 +82,12 @@ public final class ApiKeys {
     return new ApiKeys(out);
   }
 
-  /** The merchant the key belongs to, if any. */
+  /** The first few characters of an entry, so an error never prints a whole key by mistake. */
+  private static String redact(String entry) {
+    return entry.length() <= 4 ? "'" + entry + "'" : "'" + entry.substring(0, 4) + "...'";
+  }
+
+  /** The merchant (or other owner) the key belongs to, if any. */
   public Optional<String> authenticate(String presented) {
     if (presented == null || presented.isEmpty() || presented.length() > MAX_KEY_LENGTH) {
       return Optional.empty();

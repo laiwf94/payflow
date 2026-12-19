@@ -508,6 +508,115 @@ public class OrderRepository {
         .optional();
   }
 
+  /**
+   * Live orders whose current step started before {@code startedBefore} and has been tried at least
+   * {@code minAttempts} times, in any of {@code states} (all when empty), longest-running first.
+   * Manual-capture orders parked until the merchant captures them are waiting, not stuck, and are
+   * left out. Live orders are exactly those with a next attempt, so the scan stays on the {@code
+   * orders_due} partial index however many finished orders there are.
+   */
+  public List<StuckOrder> findStuck(
+      Instant startedBefore, int minAttempts, java.util.Set<OrderState> states, int limit) {
+    if (limit < 1 || minAttempts < 0) {
+      throw new IllegalArgumentException("limit must be positive and attempts non-negative");
+    }
+    StringBuilder sql =
+        new StringBuilder(
+            """
+            SELECT * FROM orders
+            WHERE next_attempt_at IS NOT NULL
+              AND step_started_at < :startedBefore
+              AND attempt >= :minAttempts
+              AND NOT (state = 'PAYMENT_AUTHORIZED' AND capture_mode = 'manual' AND attempt = 0
+                       AND NOT capture_requested AND NOT cancel_requested)
+            """);
+    Map<String, Object> params = new HashMap<>();
+    params.put("startedBefore", ts(startedBefore));
+    params.put("minAttempts", minAttempts);
+    if (!states.isEmpty()) {
+      sql.append(" AND state IN (:states)");
+      params.put("states", states.stream().map(Enum::name).sorted().toList());
+    }
+    sql.append(" ORDER BY step_started_at, id LIMIT :limit");
+    params.put("limit", limit);
+    return jdbc.sql(sql.toString())
+        .params(params)
+        .query((rs, n) -> new StuckOrder(map(rs), instant(rs, "lease_until")))
+        .list();
+  }
+
+  /** The order with its lease, for an operator; see {@link StuckOrder}. */
+  public Optional<StuckOrder> findWithLease(UUID id) {
+    return jdbc.sql("SELECT * FROM orders WHERE id = :id")
+        .param("id", id)
+        .query((rs, n) -> new StuckOrder(map(rs), instant(rs, "lease_until")))
+        .optional();
+  }
+
+  /**
+   * An operator's "retry now": makes a live order due at {@code now} with a fresh attempt count and
+   * step clock, so its step runs on the next poll with its whole budget, and a compensation that
+   * backed off to minutes between tries starts again from the shortest wait. Written only when the
+   * order is still at {@code expectedVersion} (the operator acted on what they saw) and no worker
+   * holds a live lease on it (a step in flight is never second-guessed).
+   *
+   * <p>A lease that ran out is kept expired but given a new token, as {@link #abandon} does: the
+   * worker that let it run out can no longer write, and the next claim is still told it is
+   * recovering, because the step that worker was in may have half happened. Empty, writing nothing,
+   * when any condition fails.
+   */
+  public Optional<Order> retryNow(UUID id, long expectedVersion, Instant now) {
+    return jdbc.sql(
+            """
+            UPDATE orders SET
+                next_attempt_at = :now, attempt = 0, step_started_at = :now,
+                lease_token = CASE WHEN lease_token IS NULL THEN NULL ELSE gen_random_uuid() END,
+                version = version + 1, updated_at = :now
+            WHERE id = :id AND version = :version AND next_attempt_at IS NOT NULL
+              AND (lease_until IS NULL OR lease_until < :now)
+            RETURNING *
+            """)
+        .param("now", ts(now))
+        .param("id", id)
+        .param("version", expectedVersion)
+        .query((rs, n) -> map(rs))
+        .optional();
+  }
+
+  /**
+   * Leases one order to an operator, under the same fence as a worker's claim: only while no worker
+   * holds a live lease, and only if the order is still at {@code expectedVersion} and in one of
+   * {@code states}. The operator's change then goes through the usual fenced {@link #update} with
+   * the token this returns, in the same transaction, and releases it. A worker polling meanwhile
+   * skips the locked row. Empty, writing nothing, when any condition fails.
+   */
+  public Optional<Claim> claimForOperator(
+      UUID id,
+      long expectedVersion,
+      java.util.Set<OrderState> states,
+      Instant now,
+      Duration lease) {
+    return jdbc.sql(
+            """
+            WITH before AS (SELECT id, lease_token FROM orders WHERE id = :id FOR UPDATE)
+            UPDATE orders o SET lease_token = gen_random_uuid(), lease_until = :leaseUntil
+            FROM before
+            WHERE o.id = before.id AND o.version = :version AND o.state IN (:states)
+              AND (o.lease_until IS NULL OR o.lease_until < :now)
+            RETURNING o.*, before.lease_token IS NOT NULL AS recovered
+            """)
+        .param("id", id)
+        .param("version", expectedVersion)
+        .param("states", states.stream().map(Enum::name).sorted().toList())
+        .param("now", ts(now))
+        .param("leaseUntil", ts(now.plus(lease)))
+        .query(
+            (rs, n) ->
+                new Claim(
+                    map(rs), rs.getObject("lease_token", UUID.class), rs.getBoolean("recovered")))
+        .optional();
+  }
+
   /** Gives the lease back without changing anything else. */
   public boolean release(UUID id, UUID leaseToken) {
     return jdbc.sql(

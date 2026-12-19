@@ -1651,6 +1651,69 @@ chunk that claims 2^60 bytes, bad chunk sizes and lengths, a head that never end
 interim answers, header or status line), a non-HTTP answer, and TLS with SNI checked on the server
 and a certificate for the wrong name. `AddressPolicyTest` covers every range.
 
+## Operator actions
+
+Operators used to fix a stuck order with SQL. The operator API does the same few things through
+the fences the saga itself writes under, on the management port only (`127.0.0.1:8081` by
+default) and with an operator key of its own:
+
+| Route | What it does |
+|---|---|
+| `GET /ops/orders/stuck` | Live orders whose current step started at least `older_than` ago (ISO-8601, default `PT15M`) and was tried at least `min_attempts` times (default 0), optionally only in the given `state`s, longest-running first, up to `limit` (default 100, at most 500). |
+| `GET /ops/orders/{id}` | One order with the bookkeeping merchants never see: `version`, `attempt`, `step_started_at` and its age, `next_attempt_at`, whether a worker holds it and until when, `correlation_id` and `traceparent`. |
+| `POST /ops/orders/{id}/retry` | Makes the order due now with a fresh attempt count and step clock. |
+| `POST /ops/orders/{id}/resolve` | Gives up on a forward step and sends the order down its compensation path, with failure code `operator_resolved`. |
+
+Both actions take `{"expected_version": n, "reason": "..."}`. Each one is a single fenced write
+that holds only if three things are still true:
+
+- **The order is at `expected_version`.** An operator acts on what they read, and if a worker, a
+  merchant's request or another operator changed the order since, the answer is `409
+  version_conflict` and nothing is written. Eight operators racing on one version write once.
+- **No worker holds a live lease on it.** A step may be talking to a provider right now, and
+  an operator has no business second-guessing it: `409 order_leased`, with the time the lease
+  runs out. The worker's own writes carry on undisturbed.
+- **The action fits the state.** Nothing can be done to a finished order (`409
+  not_retryable` or `not_resolvable`).
+
+A lease that ran out belonged to a worker that died or stalled, and the action goes through. A
+retry keeps such a lease expired but gives it a new token, as a worker stopping mid-step does
+(see "Stopping cleanly"): the stalled worker can no longer write, and the next claim is still told
+it is recovering, because the step before may have half happened. A resolve leases the order to
+the operator in the same transaction (`OrderRepository.claimForOperator`, the claim's fence for
+one row) and applies the move through `OrderTransitions.apply` with that token, releasing it, so
+the move writes its outbox event and cancels or schedules hold timers exactly as a step that ran
+out of attempts would.
+
+**Retry is always safe.** It changes when the step runs, not what it does: the saga runs the step
+it would have run anyway, only now, and a compensation that had backed off to minutes between
+tries starts again from the shortest wait. It is the tool for an order waiting on a dependency
+that is healthy again.
+
+**Resolve only applies to forward steps.** It moves `PENDING`, `INVENTORY_RESERVED`,
+`PAYMENT_AUTHORIZED` or `PAYMENT_CAPTURED` to `state.compensation()`, the same target a step that
+ran out of time gets, and compensations look before they act, so a step that half happened is
+undone correctly. An order that is already compensating can't be resolved: skipping a
+compensation could leave the customer's money captured or the stock held, so the fix is to repair
+what it waits on and retry it. The merchant sees `failure.code: operator_resolved` with a fixed
+message; the operator's reason never reaches the merchant.
+
+The stuck query reads only live orders (those with a `next_attempt_at`, the `orders_due` partial
+index), so it costs the same however many orders have finished. A manual-capture order parked
+until the merchant captures it is waiting, not stuck, and is left out.
+
+Operator keys are `PAYFLOW_OPERATOR_KEYS`, `name:sha256hex` pairs like merchant keys (`payflow
+keygen <name>` makes one). They are a list apart: a merchant key never opens the operator API and
+an operator key never opens the merchant API. With none configured the operator API answers `403
+ops_disabled`. The authenticated operator's name goes into every log line of the request
+(`operator`) and into the line each action writes with its reason.
+
+The routes live in the management server's own Spring context (`OpsContextConfiguration`, loaded
+from `ManagementContextConfiguration.imports`), and the application's component scan leaves their
+package out, so they are never mapped on the public port, whatever key is sent; a test asks the
+public port for them and gets 404. If the management port were set to the API port there would be
+no separate context and no operator API at all.
+
 ## Following an order's trace
 
 Every API request is a span in a [W3C Trace Context](https://www.w3.org/TR/trace-context/) trace:
@@ -1919,7 +1982,8 @@ appears in any log line.
 ### Operational surface
 
 Actuator runs on a separate management port bound to 127.0.0.1 and
-exposes only health and Prometheus; liveness and readiness are also served on the API port.
+exposes only health and Prometheus, beside the operator API (see "Operator actions"), which needs
+an operator key of its own; liveness and readiness are also served on the API port.
 `/livez` carries one detail, the running version (its `build` component, which is always up), so
 a rolling deploy shows which instances run what; the same version is the first line logged once
 the service is ready. The
