@@ -1508,8 +1508,8 @@ components:
             code:
               type: string
               enum:
-                [out_of_stock, inventory_rejected, payment_declined, capture_failed,
-                 shipping_failed, step_timeout]
+                [out_of_stock, inventory_rejected, payment_declined, authorization_expired,
+                 capture_failed, shipping_failed, step_timeout]
             message:
               type: string
         refunds:

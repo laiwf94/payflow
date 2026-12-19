@@ -846,6 +846,48 @@ class OpenApiContractTest {
     return out;
   }
 
+  /**
+   * Every code an order can fail with: those the steps fail it with ({@code StepOutcome.Fail}) and
+   * the one the worker gives a step that ran out of attempts or time.
+   */
+  static final List<String> ORDER_FAILURE_CODES =
+      List.of(
+          "out_of_stock",
+          "inventory_rejected",
+          "payment_declined",
+          "authorization_expired",
+          "capture_failed",
+          "shipping_failed",
+          "step_timeout");
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void anOrderFailedWithAnyCodeMatchesTheSpec() {
+    Map<String, Object> order =
+        (Map<String, Object>) validator.resolve("#/components/schemas/Order");
+    Map<String, Object> failure =
+        (Map<String, Object>) ((Map<String, Object>) order.get("properties")).get("failure");
+    Map<String, Object> code =
+        (Map<String, Object>) ((Map<String, Object>) failure.get("properties")).get("code");
+    assertThat((List<Object>) code.get("enum"))
+        .containsExactlyInAnyOrderElementsOf(ORDER_FAILURE_CODES);
+    for (String c : ORDER_FAILURE_CODES) {
+      String id = createdOrderId();
+      jdbc.sql("UPDATE orders SET state = 'RELEASING_INVENTORY' WHERE id = CAST(:id AS uuid)")
+          .param("id", id)
+          .update();
+      jdbc.sql(
+              "UPDATE orders SET state = 'FAILED', next_attempt_at = NULL, failure_code = :code,"
+                  + " failure_message = 'it failed' WHERE id = CAST(:id AS uuid)")
+          .param("code", c)
+          .param("id", id)
+          .update();
+      Api.Response r = api.get("/v1/orders/" + id);
+      record("GET /v1/orders/{id}", r);
+      assertThat(r.json().get("failure").get("code").asString()).isEqualTo(c);
+    }
+  }
+
   @Test
   void theValidatorCatchesWhatItShould() {
     Object order = Map.of("$ref", "#/components/schemas/Error");
