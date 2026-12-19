@@ -100,6 +100,7 @@ class OutboxPartitionMigrationTest {
         new OutboxProperties(
             true,
             "t",
+            "t-ops",
             1,
             (short) 1,
             Duration.ofMillis(10),

@@ -71,7 +71,12 @@ class OutboxRelayTest {
             Map.of(
                 AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
                 Containers.REDPANDA.getBootstrapServers()))) {
-      admin.createTopics(List.of(new NewTopic(topic, 3, (short) 1))).all().get();
+      admin
+          .createTopics(
+              List.of(
+                  new NewTopic(topic, 3, (short) 1), new NewTopic(topic + "-ops", 1, (short) 1)))
+          .all()
+          .get();
     }
   }
 
@@ -79,6 +84,7 @@ class OutboxRelayTest {
     return new OutboxProperties(
         true,
         topic,
+        topic + "-ops",
         3,
         (short) 1,
         Duration.ofMillis(10),
@@ -150,6 +156,10 @@ class OutboxRelayTest {
   }
 
   private List<ConsumerRecord<String, String>> consumeAll(int atLeast) {
+    return consumeAll(topic, atLeast);
+  }
+
+  private List<ConsumerRecord<String, String>> consumeAll(String from, int atLeast) {
     Properties p = new Properties();
     p.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, Containers.REDPANDA.getBootstrapServers());
     p.put(ConsumerConfig.GROUP_ID_CONFIG, "test-" + UUID.randomUUID());
@@ -158,7 +168,7 @@ class OutboxRelayTest {
     p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
     List<ConsumerRecord<String, String>> out = new ArrayList<>();
     try (KafkaConsumer<String, String> c = new KafkaConsumer<>(p)) {
-      c.subscribe(List.of(topic));
+      c.subscribe(List.of(from));
       long deadline = System.currentTimeMillis() + 20_000;
       int quiet = 0;
       while (System.currentTimeMillis() < deadline && (out.size() < atLeast || quiet < 3)) {
@@ -187,6 +197,48 @@ class OutboxRelayTest {
     return jdbc.sql("SELECT count(*) FROM outbox WHERE published_at IS NULL")
         .query(Integer.class)
         .single();
+  }
+
+  @Test
+  void operatorEventsGoToTheirOwnTopicKeyedByTheAction() throws Exception {
+    Order o = eventsFor(2);
+    UUID action = UUID.randomUUID();
+    UUID eventId =
+        tx.execute(
+            s ->
+                writer.writeOps(
+                    "ops.action_taken",
+                    action,
+                    withVersion(o, 2),
+                    Map.of("order_id", o.id(), "operator", "ops"),
+                    null,
+                    clock.instant()));
+    assertThatThrownBy(
+            () ->
+                tx.execute(
+                    s -> writer.writeOps("order.test", action, o, Map.of(), null, clock.instant())))
+        .hasMessageContaining("not an operator event");
+    OutboxRelay r = relay(CrashPoints.NONE);
+    assertThat(r.topic("ops.action_taken")).isEqualTo(topic + "-ops");
+    assertThat(r.topic("order.created")).isEqualTo(topic);
+    while (r.relayOnce() > 0) {}
+    assertThat(unpublished()).isZero();
+
+    List<ConsumerRecord<String, String>> ops = consumeAll(topic + "-ops", 1);
+    assertThat(ops).hasSize(1);
+    ConsumerRecord<String, String> rec = ops.get(0);
+    assertThat(rec.key()).isEqualTo(action.toString());
+    assertThat(header(rec, "event-type")).isEqualTo("ops.action_taken");
+    assertThat(header(rec, "event-id")).isEqualTo(eventId.toString());
+    assertThat(header(rec, "correlation-id")).isEqualTo(o.correlationId());
+    JsonNode payload = json.readTree(rec.value());
+    assertThat(payload.get("event_id").asString()).isEqualTo(eventId.toString());
+    assertThat(payload.get("order_id").asString()).isEqualTo(o.id().toString());
+    assertThat(payload.has("occurred_at")).isTrue();
+    // The order's own stream has its two events and nothing else.
+    List<ConsumerRecord<String, String>> orderEvents = consumeAll(2);
+    assertThat(orderEvents).hasSize(2);
+    assertThat(orderEvents).noneMatch(e -> header(e, "event-type").startsWith("ops."));
   }
 
   @Test
@@ -265,6 +317,7 @@ class OutboxRelayTest {
             new OutboxProperties(
                 true,
                 topic,
+                topic + "-ops",
                 1,
                 (short) 1,
                 Duration.ofMillis(10),
@@ -434,6 +487,7 @@ class OutboxRelayTest {
                 new OutboxProperties(
                     true,
                     "t",
+                    "t-ops",
                     1,
                     (short) 1,
                     Duration.ZERO,
@@ -448,6 +502,7 @@ class OutboxRelayTest {
                 new OutboxProperties(
                     true,
                     "t",
+                    "t-ops",
                     1,
                     (short) 1,
                     Duration.ZERO,
@@ -462,6 +517,7 @@ class OutboxRelayTest {
                 new OutboxProperties(
                     true,
                     "t",
+                    "t-ops",
                     1,
                     (short) 1,
                     Duration.ZERO,
@@ -471,5 +527,20 @@ class OutboxRelayTest {
                     3,
                     Duration.ZERO))
         .hasMessageContaining("lock timeout");
+    assertThatThrownBy(
+            () ->
+                new OutboxProperties(
+                    true,
+                    "t",
+                    "t",
+                    1,
+                    (short) 1,
+                    Duration.ZERO,
+                    1,
+                    Duration.ZERO,
+                    Duration.ZERO,
+                    3,
+                    Duration.ofMillis(200)))
+        .hasMessageContaining("topic of their own");
   }
 }

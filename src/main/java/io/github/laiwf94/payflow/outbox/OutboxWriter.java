@@ -27,6 +27,13 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public class OutboxWriter {
 
+  /**
+   * The prefix of operator events. They are about what an operator did, not about an order's
+   * contract with its merchant: the relay sends them to a topic of their own and webhooks never
+   * carry them.
+   */
+  public static final String OPS_PREFIX = "ops.";
+
   private final JdbcClient jdbc;
   private final ObjectMapper json;
   private final OutboxSignal signal;
@@ -66,6 +73,39 @@ public class OutboxWriter {
   @Transactional(propagation = Propagation.MANDATORY)
   public UUID writeRefund(String type, Order order, RefundDetails refund, Instant now) {
     return write(type, order, null, refund, now);
+  }
+
+  /** Whether {@code eventType} is an operator event; see {@link #OPS_PREFIX}. */
+  public static boolean isOps(String eventType) {
+    return eventType.startsWith(OPS_PREFIX);
+  }
+
+  /**
+   * Records an operator event about {@code order}. It is a stream of its own, keyed by {@code
+   * aggregateId} (the action's id) at sequence 1, so it never takes a place in the order's own
+   * sequence. {@code fields} follow {@code event_id} and {@code event_type} in the payload, and
+   * {@code occurred_at} follows them. Carries the order's correlation id and {@code traceparent},
+   * the span the event belongs to.
+   */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public UUID writeOps(
+      String type,
+      UUID aggregateId,
+      Order order,
+      Map<String, Object> fields,
+      String traceparent,
+      Instant now) {
+    if (!isOps(type)) {
+      throw new IllegalArgumentException(type + " is not an operator event");
+    }
+    UUID eventId = UUID.randomUUID();
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("event_id", eventId);
+    payload.put("event_type", type);
+    payload.putAll(fields);
+    payload.put("occurred_at", now.atOffset(ZoneOffset.UTC).toString());
+    insert(eventId, aggregateId, 1, type, payload, order.correlationId(), traceparent, now);
+    return eventId;
   }
 
   private UUID write(
@@ -117,6 +157,27 @@ public class OutboxWriter {
       payload.put("refund", r);
     }
     payload.put("occurred_at", now.atOffset(ZoneOffset.UTC).toString());
+    insert(
+        eventId,
+        order.id(),
+        order.version(),
+        type,
+        payload,
+        order.correlationId(),
+        traceparent(order),
+        now);
+    return eventId;
+  }
+
+  private void insert(
+      UUID eventId,
+      UUID aggregateId,
+      long seq,
+      String type,
+      Map<String, Object> payload,
+      String correlationId,
+      String traceparent,
+      Instant now) {
     jdbc.sql(
             """
             INSERT INTO outbox (event_id, aggregate_id, aggregate_seq, event_type, payload,
@@ -125,12 +186,12 @@ public class OutboxWriter {
                 :traceparent, :now)
             """)
         .param("eventId", eventId)
-        .param("aggregateId", order.id())
-        .param("seq", order.version())
+        .param("aggregateId", aggregateId)
+        .param("seq", seq)
         .param("type", type)
         .param("payload", write(payload))
-        .param("correlationId", order.correlationId())
-        .param("traceparent", traceparent(order))
+        .param("correlationId", correlationId)
+        .param("traceparent", traceparent)
         .param("now", now.atOffset(ZoneOffset.UTC))
         .update();
     TransactionSynchronizationManager.registerSynchronization(
@@ -140,7 +201,6 @@ public class OutboxWriter {
             signal.wakeUp();
           }
         });
-    return eventId;
   }
 
   /**

@@ -129,7 +129,8 @@ public class WebhookDeliveryRepository {
 
   /**
    * Creates a pending delivery, due now, of each of these outbox events to each enabled endpoint of
-   * the event's merchant whose filter takes its type. An event already delivered to an endpoint is
+   * the event's merchant whose filter takes its type. Operator events ({@code ops.*}) are internal
+   * and go to no endpoint, whatever its filter says. An event already delivered to an endpoint is
    * skipped, so an event relayed twice is delivered once. None of the events is older than {@code
    * oldest}, which lets Postgres skip the outbox partitions of earlier days. Returns the number
    * created.
@@ -151,6 +152,7 @@ public class WebhookDeliveryRepository {
              AND e.deleted_at IS NULL AND e.state = 'ENABLED'
              AND ('*' = ANY (e.enabled_events) OR o.event_type = ANY (e.enabled_events))
             WHERE o.id = ANY (:ids) AND o.created_at >= :oldest
+              AND o.event_type NOT LIKE 'ops.%'
             ORDER BY o.aggregate_id, o.aggregate_seq, e.id
             ON CONFLICT (endpoint_id, event_id) DO NOTHING
             """)

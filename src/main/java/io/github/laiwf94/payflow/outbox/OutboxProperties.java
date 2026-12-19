@@ -9,6 +9,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *
  * @param enabled run the background relay
  * @param topic Kafka topic for order events
+ * @param opsTopic Kafka topic for operator events ({@value OutboxWriter#OPS_PREFIX}*), kept apart
+ *     from order events so nothing that reads the order stream, merchant-facing or not, sees them
  * @param partitions partitions to create the topic with
  * @param replicas replication factor to create the topic with
  * @param pollInterval idle wait between polls
@@ -26,6 +28,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 public record OutboxProperties(
     @DefaultValue("true") boolean enabled,
     @DefaultValue("payflow.order-events") String topic,
+    @DefaultValue("payflow.ops-events") String opsTopic,
     @DefaultValue("6") int partitions,
     @DefaultValue("1") short replicas,
     @DefaultValue("50ms") Duration pollInterval,
@@ -36,6 +39,9 @@ public record OutboxProperties(
     @DefaultValue("200ms") Duration partitionLockTimeout) {
 
   public OutboxProperties {
+    if (topic.equals(opsTopic)) {
+      throw new IllegalArgumentException("operator events need a topic of their own");
+    }
     if (batchSize < 1 || batchSize > 1000) {
       throw new IllegalArgumentException("outbox batch size must be 1-1000");
     }

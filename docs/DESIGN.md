@@ -1663,6 +1663,7 @@ default) and with an operator key of its own:
 | `GET /ops/orders/{id}` | One order with the bookkeeping merchants never see: `version`, `attempt`, `step_started_at` and its age, `next_attempt_at`, whether a worker holds it and until when, `correlation_id` and `traceparent`. |
 | `POST /ops/orders/{id}/retry` | Makes the order due now with a fresh attempt count and step clock. |
 | `POST /ops/orders/{id}/resolve` | Gives up on a forward step and sends the order down its compensation path, with failure code `operator_resolved`. |
+| `GET /ops/orders/{id}/actions` | What operators have done to the order, newest first, from the audit table (below). |
 
 Both actions take `{"expected_version": n, "reason": "..."}`. Each one is a single fenced write
 that holds only if three things are still true:
@@ -1698,6 +1699,36 @@ compensation could leave the customer's money captured or the stock held, so the
 what it waits on and retry it. The merchant sees `failure.code: operator_resolved` with a fixed
 message; the operator's reason never reaches the merchant.
 
+**Every action is on record.** An action that goes through writes, in the transaction that makes
+its change, one `operator_actions` row (V43) and one `ops.action_taken` outbox event
+(`OperatorActionLog`). The row says who acted (the operator key's name), why (their reason), on
+which order and merchant, the version they acted on and the one their write produced, the state
+before and after, the request id, and the action's span. Nothing about it can commit on its own:
+the transaction that moves the order inserts the row, so if the insert fails the order's change
+rolls back with it (a test makes the table's own `CHECK` refuse a reason and finds the order, the
+outbox and the table exactly as they were). A refused action writes nothing; it is in the request
+log. The table is append-only: a trigger refuses `UPDATE` and `DELETE`, and it has no foreign key
+to `orders`, so what was done to an order can outlive the order's row. Each action is a span in the
+order's trace, so its log line, its row and its event carry the order's `trace_id`.
+
+The event carries the same facts (`action_id`, `action`, `operator`, `reason`, `order_id`,
+`merchant_id`, `expected_version`, `version`, `previous_state`, `state`, `failure_code`,
+`request_id`, `occurred_at`). It is a stream of its own, keyed by the action's id at sequence 1, so
+it never takes a place in the order's sequence, and the relay sends `ops.*` events to their own
+topic, `payflow.ops-events` (`payflow.outbox.ops-topic`, one partition, so actions read in the
+order they were relayed), where an audit or SIEM consumer can read them. Nothing that reads the
+order stream sees them: the timeline consumer reads only `payflow.order-events`, and webhook fan-out
+skips `ops.*` whatever an endpoint's filter says, `*` included, because an operator's reason is
+internal.
+
+**Fenced against a live worker, tested with one.** `OperatorFencingTest` runs the real saga worker
+over HTTP to the simulators with the provider sitting 1.2 s on each authorization. While the
+worker's call is in flight, retry and resolve both get `409 order_leased` and write nothing, not
+even an audit row, and the worker completes the order with one authorization and one capture. When
+the worker instead stalls past its lease mid-call, a resolve goes through and is audited; the
+worker's answer comes back to a refused write, the order stays where the operator put it, and the
+compensation finds the authorization the provider did make and voids it.
+
 The stuck query reads only live orders (those with a `next_attempt_at`, the `orders_due` partial
 index), so it costs the same however many orders have finished. A manual-capture order parked
 until the merchant captures it is waiting, not stuck, and is left out.
@@ -1706,7 +1737,8 @@ Operator keys are `PAYFLOW_OPERATOR_KEYS`, `name:sha256hex` pairs like merchant 
 keygen <name>` makes one). They are a list apart: a merchant key never opens the operator API and
 an operator key never opens the merchant API. With none configured the operator API answers `403
 ops_disabled`. The authenticated operator's name goes into every log line of the request
-(`operator`) and into the line each action writes with its reason.
+(`operator`), into the line each action writes with its reason, and into the action's audit row
+and event.
 
 The routes live in the management server's own Spring context (`OpsContextConfiguration`, loaded
 from `ManagementContextConfiguration.imports`), and the application's component scan leaves their

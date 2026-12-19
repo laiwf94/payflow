@@ -42,6 +42,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * or the commit fails the rows stay unpublished and go out again: duplicates are possible, gaps are
  * not. Consumers deduplicate by event id.
  *
+ * <p>Operator events ({@code ops.*}) go to {@link OutboxProperties#opsTopic()} instead, keyed by
+ * the action's id, so consumers of the order stream never see them.
+ *
  * <p>A {@link RelayListener} hears about each batch in the same transaction; that is how merchant
  * webhooks get their deliveries.
  *
@@ -157,6 +160,11 @@ public class OutboxRelay implements SmartLifecycle {
         .register(meters);
   }
 
+  /** Operator events go to a topic of their own; every other event is about an order. */
+  String topic(String eventType) {
+    return OutboxWriter.isOps(eventType) ? props.opsTopic() : props.topic();
+  }
+
   /** Publishes one batch. Returns the number of events published. */
   public int relayOnce() {
     Integer n = tx.execute(status -> publishBatch());
@@ -194,7 +202,7 @@ public class OutboxRelay implements SmartLifecycle {
     List<CompletableFuture<?>> sends = new ArrayList<>(rows.size());
     for (Row r : rows) {
       ProducerRecord<String, String> record =
-          new ProducerRecord<>(props.topic(), r.aggregateId().toString(), r.payload());
+          new ProducerRecord<>(topic(r.type()), r.aggregateId().toString(), r.payload());
       record.headers().add(HEADER_EVENT_ID, bytes(r.eventId().toString()));
       record.headers().add(HEADER_EVENT_TYPE, bytes(r.type()));
       record.headers().add(HEADER_CORRELATION_ID, bytes(r.correlationId()));

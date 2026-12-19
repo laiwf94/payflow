@@ -237,6 +237,25 @@ class OpsApiTest {
     assertThat(again.status()).isEqualTo(409);
     assertThat(again.errorCode()).isEqualTo("version_conflict");
     assertThat(version(id)).isEqualTo(v + 1);
+
+    // The retry is on record once, with who, why and what it changed; the refusal is not.
+    JsonNode act = r.json().get("action");
+    assertThat(act.get("action").asString()).isEqualTo("retry");
+    assertThat(act.get("previous_state").asString()).isEqualTo("releasing_inventory");
+    assertThat(act.get("state").asString()).isEqualTo("releasing_inventory");
+    Api.Response listed = ops().get("/ops/orders/" + id + "/actions");
+    assertThat(listed.status()).isEqualTo(200);
+    JsonNode data = listed.json().get("data");
+    assertThat(data).hasSize(1);
+    assertThat(data.get(0).get("id").asString()).isEqualTo(act.get("id").asString());
+    assertThat(data.get(0).get("operator").asString()).isEqualTo("ops");
+    assertThat(data.get(0).get("reason").asString()).isEqualTo("provider is back");
+    assertThat(data.get(0).get("expected_version").asLong()).isEqualTo(v);
+    assertThat(data.get(0).get("version").asLong()).isEqualTo(v + 1);
+    assertThat(data.get(0).get("traceparent").asString()).startsWith("00-");
+    assertThat(ops().get("/ops/orders/" + UUID.randomUUID() + "/actions").errorCode())
+        .isEqualTo("order_not_found");
+    assertThat(ops().get("/ops/orders/nope/actions").status()).isEqualTo(404);
   }
 
   @Test

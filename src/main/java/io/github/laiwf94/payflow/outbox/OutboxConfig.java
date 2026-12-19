@@ -12,7 +12,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Wires the outbox relay and declares the events topic. */
+/** Wires the outbox relay and declares the order and operator event topics. */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(OutboxProperties.class)
 public class OutboxConfig {
@@ -20,6 +20,11 @@ public class OutboxConfig {
   @Bean
   NewTopic orderEventsTopic(OutboxProperties props) {
     return new NewTopic(props.topic(), props.partitions(), props.replicas());
+  }
+
+  @Bean
+  NewTopic opsEventsTopic(OutboxProperties props) {
+    return new NewTopic(props.opsTopic(), 1, props.replicas());
   }
 
   @Bean

@@ -1,5 +1,7 @@
 package io.github.laiwf94.payflow.ops.web;
 
+import io.github.laiwf94.payflow.api.RequestIds;
+import io.github.laiwf94.payflow.ops.OperatorActionLog;
 import io.github.laiwf94.payflow.ops.OperatorActions;
 import io.github.laiwf94.payflow.ops.OperatorActions.Outcome;
 import io.github.laiwf94.payflow.ops.OpsError;
@@ -48,12 +50,19 @@ final class OpsController {
   static final int MAX_REASON = 500;
 
   private final OperatorActions actions;
+  private final OperatorActionLog audit;
   private final OrderRepository orders;
   private final ObjectMapper json;
   private final Clock clock;
 
-  OpsController(OperatorActions actions, OrderRepository orders, ObjectMapper json, Clock clock) {
+  OpsController(
+      OperatorActions actions,
+      OperatorActionLog audit,
+      OrderRepository orders,
+      ObjectMapper json,
+      Clock clock) {
     this.actions = actions;
+    this.audit = audit;
     this.orders = orders;
     this.json = json;
     this.clock = clock;
@@ -114,6 +123,20 @@ final class OpsController {
     return OpsResponses.ok(json, view(found.get(), clock.instant()));
   }
 
+  /** What operators have done to the order, newest first, from the audit table. */
+  @GetMapping("/ops/orders/{id}/actions")
+  ResponseEntity<byte[]> actions(HttpServletRequest req, @PathVariable("id") String id) {
+    Optional<UUID> uuid = uuid(id);
+    if (uuid.isEmpty() || orders.findById(uuid.get()).isEmpty()) {
+      return OpsResponses.error(req, json, OpsError.ORDER_NOT_FOUND, "no order " + id);
+    }
+    List<Map<String, Object>> data = new ArrayList<>();
+    for (OperatorActionLog.Entry e : audit.forOrder(uuid.get())) {
+      data.add(view(e));
+    }
+    return OpsResponses.ok(json, Map.of("data", data));
+  }
+
   @PostMapping("/ops/orders/{id}/retry")
   ResponseEntity<byte[]> retry(
       HttpServletRequest req,
@@ -149,14 +172,21 @@ final class OpsController {
     if (reason.isEmpty() || reason.length() > MAX_REASON) {
       return invalid(req, "reason is required, 1 to " + MAX_REASON + " characters");
     }
-    String operator = (String) req.getAttribute(OperatorAuthFilter.OPERATOR_ATTRIBUTE);
+    OperatorActions.Request who =
+        new OperatorActions.Request(
+            (String) req.getAttribute(OperatorAuthFilter.OPERATOR_ATTRIBUTE),
+            reason,
+            RequestIds.of(req));
     Outcome outcome =
         resolving
-            ? actions.resolve(uuid.get(), action.expectedVersion(), operator, reason)
-            : actions.retryNow(uuid.get(), action.expectedVersion(), operator, reason);
+            ? actions.resolve(uuid.get(), action.expectedVersion(), who)
+            : actions.retryNow(uuid.get(), action.expectedVersion(), who);
     return switch (outcome) {
-      case Outcome.Done d ->
-          OpsResponses.ok(json, view(new StuckOrder(d.order(), null), d.order().updatedAt()));
+      case Outcome.Done d -> {
+        Map<String, Object> v = view(new StuckOrder(d.order(), null), d.order().updatedAt());
+        v.put("action", view(d.entry()));
+        yield OpsResponses.ok(json, v);
+      }
       case Outcome.Refused r -> OpsResponses.error(req, json, r.error(), r.message());
     };
   }
@@ -209,6 +239,25 @@ final class OpsController {
     v.put("traceparent", o.traceparent());
     v.put("created_at", text(o.createdAt()));
     v.put("updated_at", text(o.updatedAt()));
+    return v;
+  }
+
+  /** One recorded operator action. */
+  static Map<String, Object> view(OperatorActionLog.Entry e) {
+    Map<String, Object> v = new LinkedHashMap<>();
+    v.put("id", e.id().toString());
+    v.put("order_id", e.orderId().toString());
+    v.put("action", e.action());
+    v.put("operator", e.operator());
+    v.put("reason", e.reason());
+    v.put("expected_version", e.expectedVersion());
+    v.put("version", e.versionAfter());
+    v.put("previous_state", e.stateBefore().name().toLowerCase(Locale.ROOT));
+    v.put("state", e.stateAfter().name().toLowerCase(Locale.ROOT));
+    v.put("request_id", e.requestId());
+    v.put("traceparent", e.traceparent());
+    v.put("event_id", e.eventId().toString());
+    v.put("created_at", text(e.createdAt()));
     return v;
   }
 

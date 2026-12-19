@@ -1,6 +1,7 @@
 package io.github.laiwf94.payflow.ops.web;
 
 import io.github.laiwf94.payflow.api.RequestIds;
+import io.github.laiwf94.payflow.ops.OperatorActionLog;
 import io.github.laiwf94.payflow.ops.OperatorActions;
 import io.github.laiwf94.payflow.order.OrderRepository;
 import io.github.laiwf94.payflow.security.ApiKeys;
@@ -50,7 +51,11 @@ public class OpsContextConfiguration {
 
   @Bean
   OpsController opsController(
-      OperatorActions actions, OrderRepository orders, ObjectMapper json, Clock clock) {
-    return new OpsController(actions, orders, json, clock);
+      OperatorActions actions,
+      OperatorActionLog audit,
+      OrderRepository orders,
+      ObjectMapper json,
+      Clock clock) {
+    return new OpsController(actions, audit, orders, json, clock);
   }
 }

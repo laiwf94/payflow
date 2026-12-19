@@ -1,5 +1,7 @@
 package io.github.laiwf94.payflow.ops;
 
+import io.github.laiwf94.payflow.observability.TraceContext;
+import io.github.laiwf94.payflow.observability.Traces;
 import io.github.laiwf94.payflow.order.Claim;
 import io.github.laiwf94.payflow.order.Order;
 import io.github.laiwf94.payflow.order.OrderRepository;
@@ -40,6 +42,11 @@ import org.springframework.transaction.annotation.Transactional;
  *       a compensation could keep a customer's money or stock, so the fix there is to repair the
  *       dependency and retry.
  * </ul>
+ *
+ * <p>Every action that goes through is recorded by {@link OperatorActionLog} in its own
+ * transaction: an {@code operator_actions} row with who, why and what changed, and an {@value
+ * OperatorActionLog#ACTION_TAKEN} event. The action is a span in the order's trace, and its log
+ * line, row and event carry it.
  */
 @Service
 public class OperatorActions {
@@ -51,6 +58,12 @@ public class OperatorActions {
 
   /** What the merchant reads as the failure message; the operator's reason stays internal. */
   static final String RESOLVED_MESSAGE = "stopped by an operator and compensated";
+
+  /** The {@code action} of a retry, as {@link OperatorActionLog} records it. */
+  public static final String RETRY = "retry";
+
+  /** The {@code action} of a resolve, as {@link OperatorActionLog} records it. */
+  public static final String RESOLVE = "resolve";
 
   /** Forward states, the only ones an operator can resolve. */
   static final Set<OrderState> RESOLVABLE =
@@ -65,18 +78,27 @@ public class OperatorActions {
 
   private final OrderRepository repo;
   private final OrderTransitions transitions;
+  private final OperatorActionLog audit;
   private final Clock clock;
 
-  public OperatorActions(OrderRepository repo, OrderTransitions transitions, Clock clock) {
+  public OperatorActions(
+      OrderRepository repo, OrderTransitions transitions, OperatorActionLog audit, Clock clock) {
     this.repo = repo;
     this.transitions = transitions;
+    this.audit = audit;
     this.clock = clock;
   }
 
+  /** Who asked for an action and why: the operator's name, their reason and the request's id. */
+  public record Request(String operator, String reason, String requestId) {}
+
   /** What an operator's action came to: the order as it now is, or why nothing was written. */
   public sealed interface Outcome {
-    /** The action was written; {@code order} is the row as it committed. */
-    record Done(Order order) implements Outcome {}
+    /**
+     * The action was written; {@code order} is the row as it committed and {@code entry} its audit
+     * record.
+     */
+    record Done(Order order, OperatorActionLog.Entry entry) implements Outcome {}
 
     /** Nothing was written, for the reason {@code error} names. */
     record Refused(OpsError error, String message) implements Outcome {}
@@ -99,21 +121,32 @@ public class OperatorActions {
 
   /** Makes the order due now with a fresh attempt budget; see the class comment. */
   @Transactional
-  public Outcome retryNow(UUID id, long expectedVersion, String operator, String reason) {
+  public Outcome retryNow(UUID id, long expectedVersion, Request request) {
     Instant now = clock.instant();
     Optional<Order> after = repo.retryNow(id, expectedVersion, now);
     if (after.isEmpty()) {
       return refusal(id, expectedVersion, now, false);
     }
     Order o = after.get();
-    log.info(
-        "operator {} retried order {} in {} now: {}", operator, o.id(), o.state(), oneLine(reason));
-    return new Outcome.Done(o);
+    Traces.Scope span = Traces.openChildOf(o.traceparent());
+    try {
+      OperatorActionLog.Entry entry =
+          audit.record(RETRY, request, expectedVersion, o.state(), o, spanHeader(), now);
+      log.info(
+          "operator {} retried order {} in {} now: {}",
+          request.operator(),
+          o.id(),
+          o.state(),
+          oneLine(request.reason()));
+      return new Outcome.Done(o, entry);
+    } finally {
+      span.close();
+    }
   }
 
   /** Compensates the order's forward step; see the class comment. */
   @Transactional
-  public Outcome resolve(UUID id, long expectedVersion, String operator, String reason) {
+  public Outcome resolve(UUID id, long expectedVersion, Request request) {
     Instant now = clock.instant();
     Optional<Claim> claim =
         repo.claimForOperator(id, expectedVersion, RESOLVABLE, now, OPERATOR_LEASE);
@@ -134,14 +167,26 @@ public class OperatorActions {
         transitions
             .apply(before, claim.get().leaseToken(), change, now)
             .orElseThrow(() -> new IllegalStateException("lost an operator lease mid-transaction"));
-    log.info(
-        "operator {} resolved order {}: {} -> {}: {}",
-        operator,
-        after.id(),
-        before.state(),
-        next,
-        oneLine(reason));
-    return new Outcome.Done(after);
+    Traces.Scope span = Traces.openChildOf(after.traceparent());
+    try {
+      OperatorActionLog.Entry entry =
+          audit.record(RESOLVE, request, expectedVersion, before.state(), after, spanHeader(), now);
+      log.info(
+          "operator {} resolved order {}: {} -> {}: {}",
+          request.operator(),
+          after.id(),
+          before.state(),
+          next,
+          oneLine(request.reason()));
+      return new Outcome.Done(after, entry);
+    } finally {
+      span.close();
+    }
+  }
+
+  /** The span the action runs in, opened by the caller. */
+  private static String spanHeader() {
+    return Traces.current().map(TraceContext::header).orElseThrow();
   }
 
   /** Why a fenced write found nothing to change, from the row as it is now. */
