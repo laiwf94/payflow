@@ -296,13 +296,15 @@ class OperatorFencingTest {
                 jdbc.sql("UPDATE operator_actions SET reason = 'nothing' WHERE order_id = :id")
                     .param("id", id)
                     .update())
-        .hasMessageContaining("append-only");
+        .rootCause()
+        .hasMessageContaining("operator_actions is append-only");
     assertThatThrownBy(
             () ->
                 jdbc.sql("DELETE FROM operator_actions WHERE order_id = :id")
                     .param("id", id)
                     .update())
-        .hasMessageContaining("append-only");
+        .rootCause()
+        .hasMessageContaining("operator_actions is append-only");
     assertThat(auditRows(id)).isEqualTo(1);
     assertThat(
             jdbc.sql("SELECT reason FROM operator_actions WHERE order_id = :id")
