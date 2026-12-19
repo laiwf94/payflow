@@ -267,6 +267,14 @@ class OrderRepositoryTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  /** Live orders no claimer has leased yet. */
+  private long unleased() {
+    return jdbc.sql(
+            "SELECT count(*) FROM orders WHERE next_attempt_at IS NOT NULL AND lease_token IS NULL")
+        .query(Long.class)
+        .single();
+  }
+
   private List<Order> insertDue(String merchant, int n, Instant from) {
     List<Order> orders = new ArrayList<>();
     for (int i = 0; i < n; i++) {
@@ -416,15 +424,18 @@ class OrderRepositoryTest {
     insertDue("globex", 50, now);
     ExecutorService pool = Executors.newFixedThreadPool(8);
     try {
-      // Seven of the eight could hold acme's 150 within the cap of 30, so one claimer that keeps
-      // losing every candidate to the others and stops early can't leave orders behind.
+      // A claim can come back empty while orders are left: SKIP LOCKED passes over candidates
+      // the other claimers are locking. So a claimer stops only once it has been idle and no
+      // order is left unleased; the deadline turns a claim that really misses orders into a
+      // failure rather than a hang. Eight claimers can hold 240 of acme's 150 within the cap.
+      long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
       List<Callable<List<Claim>>> tasks = new ArrayList<>();
       for (int t = 0; t < 8; t++) {
         tasks.add(
             () -> {
               List<Claim> mine = new ArrayList<>();
               int idle = 0;
-              while (idle < 5) {
+              while ((idle < 5 || unleased() > 0) && System.nanoTime() < deadline) {
                 // Each claimer is a worker with no order finishing: the cap binds per claimer.
                 Map<String, Integer> running =
                     byMerchant(mine).entrySet().stream()
