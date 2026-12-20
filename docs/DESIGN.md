@@ -1917,6 +1917,29 @@ response without the other fails the build.
 | Client retries a POST | Replay of the first response | Idempotency key |
 | Wrong credentials for a provider | Retried as transient, error logged | Fix configuration; orders resume |
 
+### Outages under load
+
+`DependencyOutageTest` checks the two infrastructure rows of the table above under load. The
+packaged jar runs on a Postgres and a Redpanda of its own while a client places 25 orders a second.
+A tenth of them are declined, a tenth can't be shipped, a tenth are cancelled straight away and a
+tenth are refunded once complete. The provider takes 100 ms over every authorization and capture.
+Postgres and then Redpanda are frozen with `docker pause` for 30 s each. A frozen server keeps its
+sockets open and silent, so a call waits rather than failing fast, which is harder on the client
+than a server that refuses connections.
+
+- **Database frozen.** Readiness answers 503. Order requests that can't borrow a connection within
+  the pool's 5 s answer 503 `unavailable`, and the client sends them again under the same key.
+  Requests that already held a connection wait for the database and finish once it returns.
+  Readiness was back 0.2 s and 1.8 s after the unpause in two runs.
+- **Broker frozen.** Readiness stays 200 and every order is accepted. In two runs the saga completed
+  956 and 947 orders during the 30 s while 7,716 and 7,646 events queued in the outbox, and the
+  relay drained them once the broker returned.
+
+Afterwards, every one of about 1,800 orders exists once and has settled where its kind says. The
+provider's, inventory's and shipping's own books agree with each order's state. The timeline holds
+exactly each order's outbox events, once each, in order and under the same sequence numbers. The run
+takes about 3.5 minutes and is part of `./gradlew check`.
+
 ## Limits
 
 | Limit | Value | Where |
