@@ -21,6 +21,7 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.jdbc.health.DataSourceHealthIndicator;
 import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -28,6 +29,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -58,6 +60,7 @@ class ObservabilityTest {
   @Autowired SimulatorKey simulatorKey;
   @Autowired Environment env;
   @Autowired JdbcClient jdbc;
+  @Autowired ApplicationContext context;
 
   private List<JsonNode> logLines(CapturedOutput output) {
     List<JsonNode> out = new ArrayList<>();
@@ -289,6 +292,9 @@ class ObservabilityTest {
     assertThat(live.at("/components/livenessState").propertyNames()).containsExactly("status");
     assertThat(main.get("/readyz").status()).isEqualTo(200);
     assertThat(main.get("/readyz").body()).isEqualTo("{\"status\":\"UP\"}");
+    // Readiness's db check is the bounded one, and Spring Boot's unbounded one is not there.
+    assertThat(context.getBean("dbHealthIndicator")).isInstanceOf(DatabaseHealth.class);
+    assertThat(context.getBeanNamesForType(DataSourceHealthIndicator.class)).isEmpty();
     assertThat(main.get("/actuator/prometheus").status()).isEqualTo(404);
     assertThat(main.get("/actuator/health").status()).isEqualTo(404);
 

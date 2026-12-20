@@ -1913,7 +1913,7 @@ response without the other fails the build.
 | Merchant's webhook endpoint down, slow or answering non-2xx | Attempt logged; that order's later events wait for that endpoint | Retried with backoff for 3 days, then given up; other orders and endpoints carry on |
 | Merchant's webhook endpoint failing for 3 days | Endpoint disabled (`disabled_reason: failing`) | One final `webhook_endpoint.disabled` notice to it and to the merchant's endpoints that subscribe; its deliveries wait until the merchant enables it again |
 | payflow killed mid-webhook | Delivery lease left behind | Lease expires (60 s); the next instance sends it again, and the receiver deduplicates by event id |
-| Postgres down | API requests get 503 `unavailable` (a POST before doing anything, or rolled back if the connection drops mid-request); workers and relay log and keep polling | Resumes when Postgres returns; nothing is held in memory |
+| Postgres down or not answering | API requests get 503 `unavailable` (a POST before doing anything, or rolled back if the connection drops mid-request); readiness answers 503 within a few seconds (`DatabaseHealth` waits at most 5 s to borrow a connection and gives it 2 s to answer); workers and relay log and keep polling | Resumes when Postgres returns; nothing is held in memory |
 | Client retries a POST | Replay of the first response | Idempotency key |
 | Wrong credentials for a provider | Retried as transient, error logged | Fix configuration; orders resume |
 

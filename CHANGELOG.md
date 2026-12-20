@@ -343,6 +343,10 @@ notes on GitHub link here.
 
 ### Fixed
 
+- `/readyz` hung, instead of answering 503, while Postgres had stopped answering without closing
+  its sockets (a hung primary, a stalled disk, a partition): Spring Boot's database check asks a
+  connection `isValid(0)`, with no time limit. Readiness's `db` check now waits at most the pool's
+  5 s to borrow a connection and gives it 2 s to answer (#90).
 - The README and `application.yml` named `PAYFLOW_RATE_LIMIT_MERCHANTS_<ID>_RATE` for one
   merchant's rate limit, which Spring Boot ignores without a warning because the merchants are a
   map. The name that binds is `PAYFLOW_RATELIMIT_MERCHANTS_<ID>_RATE` (and `_BURST`); a binding
