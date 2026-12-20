@@ -95,6 +95,10 @@ public class RefundWorker implements SmartLifecycle {
     this.backoff = backoff;
     this.crash = crash;
     this.meters = meters;
+    // At zero from startup, so an alert on failed refunds sees the first one as an increase.
+    for (String state : new String[] {"succeeded", "failed", "partially_failed"}) {
+      meters.counter("payflow.refunds.settled", "state", state);
+    }
     // Refunds are rare next to orders; one poll's worth at a time is plenty, and keeps them from
     // crowding the provider while orders are being taken.
     this.permits = new Semaphore(props.batchSize());

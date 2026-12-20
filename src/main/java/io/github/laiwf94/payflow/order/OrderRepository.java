@@ -513,7 +513,7 @@ public class OrderRepository {
    * {@code minAttempts} times, in any of {@code states} (all when empty), longest-running first.
    * Manual-capture orders parked until the merchant captures them are waiting, not stuck, and are
    * left out. Live orders are exactly those with a next attempt, so the scan stays on the {@code
-   * orders_due} partial index however many finished orders there are.
+   * orders_merchant_due} partial index however many finished orders there are.
    */
   public List<StuckOrder> findStuck(
       Instant startedBefore, int minAttempts, java.util.Set<OrderState> states, int limit) {
@@ -522,14 +522,14 @@ public class OrderRepository {
     }
     StringBuilder sql =
         new StringBuilder(
-            """
+                """
             SELECT * FROM orders
             WHERE next_attempt_at IS NOT NULL
               AND step_started_at < :startedBefore
               AND attempt >= :minAttempts
-              AND NOT (state = 'PAYMENT_AUTHORIZED' AND capture_mode = 'manual' AND attempt = 0
-                       AND NOT capture_requested AND NOT cancel_requested)
-            """);
+            """)
+            .append(" AND NOT ")
+            .append(PARKED);
     Map<String, Object> params = new HashMap<>();
     params.put("startedBefore", ts(startedBefore));
     params.put("minAttempts", minAttempts);
@@ -542,6 +542,42 @@ public class OrderRepository {
     return jdbc.sql(sql.toString())
         .params(params)
         .query((rs, n) -> new StuckOrder(map(rs), instant(rs, "lease_until")))
+        .list();
+  }
+
+  /**
+   * A manual-capture order parked until the merchant captures or cancels it: live, but waiting on
+   * the merchant rather than on a step, so never counted as stuck.
+   */
+  private static final String PARKED =
+      "(state = 'PAYMENT_AUTHORIZED' AND capture_mode = 'manual' AND attempt = 0"
+          + " AND NOT capture_requested AND NOT cancel_requested)";
+
+  /** Per state: how many live orders {@link #findStuck} would list, and the oldest step start. */
+  public record StuckCount(OrderState state, long stuck, Instant oldestStepStartedAt) {}
+
+  /**
+   * What {@link #findStuck} would find with no attempt or state filter, counted per state in one
+   * aggregate over the {@code orders_merchant_due} partial index, with the start of each state's
+   * oldest live step. States with no live order are left out.
+   */
+  public List<StuckCount> countStuck(Instant startedBefore) {
+    return jdbc.sql(
+            """
+            SELECT state, count(*) FILTER (WHERE step_started_at < :startedBefore) AS stuck,
+                   min(step_started_at) AS oldest
+            FROM orders
+            WHERE next_attempt_at IS NOT NULL AND NOT
+            """
+                + PARKED
+                + " GROUP BY state")
+        .param("startedBefore", ts(startedBefore))
+        .query(
+            (rs, n) ->
+                new StuckCount(
+                    OrderState.valueOf(rs.getString("state")),
+                    rs.getLong("stuck"),
+                    instant(rs, "oldest")))
         .list();
   }
 

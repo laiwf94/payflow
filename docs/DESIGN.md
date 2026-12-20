@@ -1775,6 +1775,70 @@ payflow calls can be joined and ordered, without an agent or a collector in the 
 `tracestate` is neither read nor sent. Orders and events written before V41 have no stored context
 and start a new trace each time they are worked on.
 
+## Dashboards and alerts
+
+`monitoring/` holds what an operator needs to watch payflow: Prometheus alert rules
+(`prometheus/alerts.yml`) with promtool unit tests (`prometheus/alerts.test.yml`), a Grafana
+dashboard (`grafana/dashboards/payflow.json`) with provisioning for it, and the scrape
+configuration of the compose stack's optional `monitoring` profile. The dashboard's rows follow an
+order's path: the saga (transitions, stuck orders, step times, orders in flight, retries), the API
+(rate by status, p50 and p99, 5xx share), providers (calls in flight, calls held back by bulkheads
+and `Retry-After`, unanswered payment calls, routing), events and webhooks, and the database pool
+and the JVM. It takes its data source and instances as variables, so it imports into any Grafana.
+
+| Alert | Severity | Fires when |
+|---|---|---|
+| `PayflowInstanceDown` | critical | an instance has not been scraped for 2 minutes |
+| `PayflowOrdersStuck` | warning | any forward state has a stuck order for 5 minutes |
+| `PayflowCompensationStuck` | critical | the same for a compensating state: stock or money may be held for nothing |
+| `PayflowOutboxBacklog` | warning | the oldest unpublished event is over 2 minutes old for 5 minutes |
+| `PayflowApiErrors` | critical | over 2% of `/v1` requests answer 5xx for 5 minutes |
+| `PayflowApiLatencyHigh` | warning | the `/v1` p99 is over 250 ms for 10 minutes |
+| `PayflowDatabaseConnectionTimeouts` | warning | an instance gave up waiting for a pooled connection in the last 5 minutes |
+| `PayflowDatabasePoolSaturated` | warning | threads have queued for a connection for 5 minutes |
+| `PayflowProviderBackoff` | warning | a provider's `Retry-After` has held calls back for 10 minutes |
+| `PayflowBulkheadSaturated` | warning | a dependency's bulkhead has been full for 15 minutes |
+| `PayflowUnknownPaymentOutcomes` | warning | more than 5 calls of one payment operation got no answer in 15 minutes |
+| `PayflowRefundsFailed` | warning | a refund, or part of a split refund, failed in the last 15 minutes |
+| `PayflowWebhookEndpointDisabled` | info | a merchant's endpoint was disabled in the last 15 minutes |
+| `PayflowHeapPressure` | warning | over 85% of the old generation is live after GC for 10 minutes |
+
+**Stuck orders as a metric.** The operator API finds stuck orders, but an alert can't call it,
+so every instance counts them: once every `payflow.ops.stuck-sample-interval` (30 s), one
+aggregate query over the live-orders index counts, per live state, the orders that
+`GET /ops/orders/stuck` lists with its defaults (a step started at least
+`payflow.ops.stuck-after` ago, 15 minutes, parked manual-capture orders left out), and the start
+of that state's oldest live step. They are `payflow_orders_stuck{state}` and
+`payflow_orders_oldest_step_age_seconds{state}`. The scrape reads the last count and never
+queries the database. A count that fails keeps the last numbers, and the age keeps growing from
+the oldest start last seen, so a database outage doesn't make stuck orders look recovered.
+Every instance reports the same database-wide numbers, so the rules take their `max`, not their
+sum. A test holds the gauges to the operator API's own listing, state by state, so the alert
+leads an operator to exactly the orders the API then shows.
+
+**A first event must be an increase.** `increase()` over a counter that first appears at 1 sees
+no increase, so the first failed refund, the first disabled endpoint or the first lost payment
+answer would never fire anything. The counters the rules read are registered at zero at startup,
+with every tag value they can take.
+
+**Latency buckets.** `http.server.requests` publishes seven fixed buckets (25, 50, 100, 250 and
+500 ms, 1 s and 2.5 s) instead of a full histogram: eight series per route and status rather than
+about seventy, and enough for the p99 the rule and the dashboard compute.
+
+**Held to the real metrics.** `MonitoringContractTest` starts the application, completes an order
+and scrapes it. Every metric a rule reads must be on that scrape, with every label the rule
+filters or groups on and every label value it names; a renamed meter or tag fails the build
+rather than leaving an alert that can never fire. The dashboard is held to the same names, except
+that a panel may show a meter that only appears with its first event (a retry, a rate-limited
+request) as long as the source registers a meter of that name. CI's `monitoring` job runs
+`promtool check rules`, the rule tests and `promtool check config` with the Prometheus image the
+compose profile pins, by digest; the test checks that the two pins agree.
+
+The promtool tests give every alert a case that fires, after its `for` and not before, and a near
+miss that doesn't: errors from the in-process simulators are not the API's, two instances
+reporting the same stuck order count once, a burst of bulkhead rejections or of queued
+connections is not saturation, and a failed refund stops firing once the window has passed it.
+
 ## Idempotency keys
 
 Every POST under `/v1` needs an `Idempotency-Key`. The rules are Stripe's: the same key and the

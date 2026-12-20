@@ -130,6 +130,12 @@ management:
   metrics:
     tags:
       application: payflow
+    distribution:
+      # A few fixed buckets for API latency instead of a full histogram: enough for the p99 on the
+      # dashboard and the latency alert (monitoring/prometheus/alerts.yml), at eight series per
+      # route and status rather than seventy.
+      slo:
+        http.server.requests: 25ms,50ms,100ms,250ms,500ms,1s,2500ms
 logging:
   structured:
     format:

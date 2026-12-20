@@ -50,6 +50,30 @@ jobs:
           name: test-reports
           path: build/reports/
 
+  # The alert rules, their promtool unit tests and the compose profile's scrape config, with the
+  # same pinned Prometheus image the profile runs. MonitoringContractTest in check holds the rules
+  # and the dashboard to the metrics the application really exposes.
+  monitoring:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PROMETHEUS: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+    steps:
+      - uses: actions/checkout@v4
+      - name: Alert rules and their unit tests
+        run: |
+          promtool() {
+            docker run --rm -v "$PWD/monitoring/prometheus:/w:ro" -w /w --entrypoint promtool "$PROMETHEUS" "$@"
+          }
+          promtool check rules alerts.yml
+          promtool test rules alerts.test.yml
+      - name: Scrape config, with the rules where the compose profile mounts them
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+            -v "$PWD/monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro" \
+            "$PROMETHEUS" check config /etc/prometheus/prometheus.yml
+
   audit:
     runs-on: ubuntu-latest
     steps:

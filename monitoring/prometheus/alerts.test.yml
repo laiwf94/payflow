@@ -1,0 +1,389 @@
+# promtool test rules alerts.test.yml
+# Each alert fires on the case it is for, waits out its "for", and stays quiet on the near miss.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: an instance that stops answering pages after two minutes, not before
+    interval: 1m
+    input_series:
+      - series: 'up{job="payflow",instance="app:8081"}'
+        values: '1 1 0 0 0 0'
+      - series: 'up{job="payflow",instance="app2:8081"}'
+        values: '1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PayflowInstanceDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PayflowInstanceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: payflow
+              instance: app:8081
+            exp_annotations:
+              summary: "payflow instance app:8081 is down"
+              description: >-
+                Prometheus has not scraped app:8081 for 2 minutes. Its leases run out and other
+                instances take its orders over, but it serves no requests.
+
+  - name: stuck orders are counted once however many instances report them
+    interval: 1m
+    input_series:
+      - series: 'payflow_orders_stuck{application="payflow",instance="app:8081",state="PAYMENT_CAPTURED"}'
+        values: '0 0 3 3 3 3 3 3 3 3'
+      - series: 'payflow_orders_stuck{application="payflow",instance="app2:8081",state="PAYMENT_CAPTURED"}'
+        values: '0 0 3 3 3 3 3 3 3 3'
+      - series: 'payflow_orders_stuck{application="payflow",instance="app:8081",state="PENDING"}'
+        values: '0 0 0 0 0 0 0 0 0 0'
+      - series: 'payflow_orders_stuck{application="payflow",instance="app:8081",state="REVERSING_PAYMENT"}'
+        values: '0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PayflowOrdersStuck
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PayflowOrdersStuck
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              state: PAYMENT_CAPTURED
+            exp_annotations:
+              summary: "Stuck orders in PAYMENT_CAPTURED: 3"
+              description: >-
+                Live orders in PAYMENT_CAPTURED whose current step started more than
+                payflow.ops.stuck-after (15 minutes) ago. List them with
+                GET /ops/orders/stuck?state=PAYMENT_CAPTURED on the management port, then retry or
+                resolve each one through the operator API.
+      - eval_time: 8m
+        alertname: PayflowCompensationStuck
+        exp_alerts: []
+
+  - name: a stuck compensation is critical and is not also reported as a stuck order
+    interval: 1m
+    input_series:
+      - series: 'payflow_orders_stuck{application="payflow",instance="app:8081",state="REVERSING_PAYMENT"}'
+        values: '1 1 1 1 1 1 1 1'
+      - series: 'payflow_orders_stuck{application="payflow",instance="app:8081",state="PENDING"}'
+        values: '0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PayflowCompensationStuck
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              state: REVERSING_PAYMENT
+            exp_annotations:
+              summary: "Orders stuck undoing work in REVERSING_PAYMENT: 1"
+              description: >-
+                A compensation retries until it succeeds, so an order here may hold stock or a
+                charge the customer is not getting anything for. List them with GET
+                /ops/orders/stuck?state=REVERSING_PAYMENT on the management port.
+      - eval_time: 7m
+        alertname: PayflowOrdersStuck
+        exp_alerts: []
+
+  - name: an outbox that stops draining fires; one that lags under two minutes does not
+    interval: 1m
+    input_series:
+      - series: 'payflow_outbox_oldest_age_seconds{application="payflow",instance="app:8081"}'
+        values: '0 60 121 181 241 301 361 421 481'
+      - series: 'payflow_outbox_oldest_age_seconds{application="payflow",instance="app2:8081"}'
+        values: '0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PayflowOutboxBacklog
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PayflowOutboxBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Order events are 8m 1s behind"
+              description: >-
+                The oldest unpublished outbox event is over 2 minutes old: events are not reaching
+                Kafka. Orders still complete; consumers and webhooks see them late.
+  - name: an outbox that keeps up under two minutes is quiet
+    interval: 1m
+    input_series:
+      - series: 'payflow_outbox_oldest_age_seconds{application="payflow",instance="app:8081"}'
+        values: '100 110 119 100 110 119 100 110 119 100'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PayflowOutboxBacklog
+        exp_alerts: []
+
+  - name: five percent 5xx on the API fires; simulator errors and one percent do not
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="payflow",instance="app:8081",method="POST",status="201",uri="/v1/orders"}'
+        values: '0+95x15'
+      - series: 'http_server_requests_seconds_count{application="payflow",instance="app:8081",method="POST",status="503",uri="/v1/orders"}'
+        values: '0+5x15'
+      - series: 'http_server_requests_seconds_count{application="payflow",instance="app2:8081",method="GET",status="200",uri="/v1/orders/{id}"}'
+        values: '0+100x15'
+      # The fake providers in the same process; their 5xx are scripted faults, not payflow's.
+      - series: 'http_server_requests_seconds_count{application="payflow",instance="app:8081",method="POST",status="503",uri="/sim/payments/authorizations"}'
+        values: '0+500x15'
+    alert_rule_test:
+      # 5 of 200 a minute is 2.5%.
+      - eval_time: 12m
+        alertname: PayflowApiErrors
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "2.5% of API requests fail with 5xx"
+              description: >-
+                More than 2% of /v1 requests answered 5xx for 5 minutes. 503 unavailable means the
+                database is unreachable; 500 internal is a bug and is logged with its request id.
+  - name: one percent 5xx is quiet
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="payflow",instance="app:8081",method="POST",status="201",uri="/v1/orders"}'
+        values: '0+99x15'
+      - series: 'http_server_requests_seconds_count{application="payflow",instance="app:8081",method="POST",status="500",uri="/v1/orders"}'
+        values: '0+1x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PayflowApiErrors
+        exp_alerts: []
+
+  - name: a slow p99 fires after ten minutes; a fast one does not
+    interval: 1m
+    input_series:
+      # Per minute: 90 under 250 ms, 5 more under 500 ms, 3 more under 1 s, 2 more under 2.5 s.
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/v1/orders",le="0.025"}'
+        values: '0+50x20'
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/v1/orders",le="0.25"}'
+        values: '0+90x20'
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/v1/orders",le="0.5"}'
+        values: '0+95x20'
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/v1/orders",le="1.0"}'
+        values: '0+98x20'
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/v1/orders",le="2.5"}'
+        values: '0+100x20'
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/v1/orders",le="+Inf"}'
+        values: '0+100x20'
+      # Fast everywhere else, including the simulators, which the rule leaves out.
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/sim/shipping/shipments",le="0.025"}'
+        values: '0+1000x20'
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/sim/shipping/shipments",le="+Inf"}'
+        values: '0+1000x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PayflowApiLatencyHigh
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: PayflowApiLatencyHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "API p99 latency is 1.75s"
+              description: >-
+                The 99th percentile of /v1 request time has been over 250 ms for 10 minutes (the
+                target is 50 ms). Check the database pool and the saga's in-flight count.
+  - name: a p99 under 250 ms is quiet
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/v1/orders",le="0.05"}'
+        values: '0+99x20'
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/v1/orders",le="0.25"}'
+        values: '0+100x20'
+      - series: 'http_server_requests_seconds_bucket{application="payflow",instance="app:8081",status="201",uri="/v1/orders",le="+Inf"}'
+        values: '0+100x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PayflowApiLatencyHigh
+        exp_alerts: []
+
+  - name: one connection timeout warns for that instance only
+    interval: 1m
+    input_series:
+      - series: 'hikaricp_connections_timeout_total{application="payflow",instance="app:8081",pool="HikariPool-1"}'
+        values: '0 0 0 1 1 1 1 1 1 1 1 1 1'
+      - series: 'hikaricp_connections_timeout_total{application="payflow",instance="app2:8081",pool="HikariPool-1"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PayflowDatabaseConnectionTimeouts
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PayflowDatabaseConnectionTimeouts
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: app:8081
+            exp_annotations:
+              summary: "app:8081 timed out waiting for a database connection"
+              description: >-
+                Requests or workers on app:8081 gave up waiting for a pooled connection in the last
+                5 minutes: the database is unreachable, paused or saturated.
+      # Five minutes after the last timeout the window no longer holds it.
+      - eval_time: 12m
+        alertname: PayflowDatabaseConnectionTimeouts
+        exp_alerts: []
+
+  - name: threads queued for a connection for five minutes warn; a short queue does not
+    interval: 1m
+    input_series:
+      - series: 'hikaricp_connections_pending{application="payflow",instance="app:8081",pool="HikariPool-1"}'
+        values: '0 4 4 4 4 4 4 4'
+      - series: 'hikaricp_connections_pending{application="payflow",instance="app2:8081",pool="HikariPool-1"}'
+        values: '0 3 3 0 3 3 0 3'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PayflowDatabasePoolSaturated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: app:8081
+            exp_annotations:
+              summary: "app:8081 has threads queued for a database connection"
+              description: >-
+                Threads on app:8081 have been waiting for a pooled connection for 5 minutes. The
+                pool is too small for the load, or queries got slow.
+
+  - name: a provider that keeps asking to back off warns after ten minutes, per provider
+    interval: 1m
+    input_series:
+      - series: 'payflow_dependency_pause_rejected_total{application="payflow",instance="app:8081",dependency="payment"}'
+        values: '0+3x20'
+      - series: 'payflow_dependency_pause_rejected_total{application="payflow",instance="app2:8081",dependency="payment"}'
+        values: '0+1x20'
+      - series: 'payflow_dependency_pause_rejected_total{application="payflow",instance="app:8081",dependency="shipping"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PayflowProviderBackoff
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PayflowProviderBackoff
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              dependency: payment
+            exp_annotations:
+              summary: "payment has been asking payflow to back off for 10 minutes"
+              description: >-
+                Calls to payment keep being held back by its 429 or 503 Retry-After answers. Orders
+                wait rather than fail, but they slow down.
+
+  - name: a bulkhead full for fifteen minutes warns; a burst does not
+    interval: 1m
+    input_series:
+      - series: 'payflow_dependency_bulkhead_rejected_total{application="payflow",instance="app:8081",dependency="inventory"}'
+        values: '0+10x25'
+      - series: 'payflow_dependency_bulkhead_rejected_total{application="payflow",instance="app:8081",dependency="payment"}'
+        values: '0 50 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PayflowBulkheadSaturated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              dependency: inventory
+            exp_annotations:
+              summary: "Calls to inventory have been filling its bulkhead for 15 minutes"
+              description: >-
+                Every slot for inventory is taken and further calls are deferred: the dependency is
+                slow, or its bulkhead is too small for the load.
+
+  - name: more than five lost answers in fifteen minutes warn, per operation
+    interval: 1m
+    input_series:
+      - series: 'payflow_payment_unknown_outcomes_total{application="payflow",instance="app:8081",operation="capture"}'
+        values: '0 0 0 2 4 6 6 6 6 6 6 6 6 6 6 6'
+      - series: 'payflow_payment_unknown_outcomes_total{application="payflow",instance="app:8081",operation="authorize"}'
+        values: '0 0 0 1 2 3 3 3 3 3 3 3 3 3 3 3'
+      - series: 'payflow_payment_unknown_outcomes_total{application="payflow",instance="app2:8081",operation="authorize"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PayflowUnknownPaymentOutcomes
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operation: capture
+            exp_annotations:
+              summary: "capture calls that got no answer in 15 minutes: 6"
+              description: >-
+                The payment provider timed out or dropped the connection on more than 5 capture
+                calls. Each is asked about again before anything is retried, so nobody is charged
+                twice, but the provider is struggling.
+
+  - name: one failed refund warns; succeeded refunds do not
+    interval: 1m
+    input_series:
+      - series: 'payflow_refunds_settled_total{application="payflow",instance="app:8081",state="succeeded"}'
+        values: '0+5x30'
+      - series: 'payflow_refunds_settled_total{application="payflow",instance="app:8081",state="failed"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'payflow_refunds_settled_total{application="payflow",instance="app:8081",state="partially_failed"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PayflowRefundsFailed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PayflowRefundsFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "A refund failed in the last 15 minutes"
+              description: >-
+                The provider refused a refund, or part of a split refund. The customer did not get
+                that money back; the merchant has to decide what happens next.
+      - eval_time: 25m
+        alertname: PayflowRefundsFailed
+        exp_alerts: []
+
+  - name: a disabled webhook endpoint is reported to the merchant-facing team
+    interval: 1m
+    input_series:
+      - series: 'payflow_webhooks_endpoints_disabled_total{application="payflow",instance="app:8081"}'
+        values: '0 0 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PayflowWebhookEndpointDisabled
+        exp_alerts:
+          - exp_labels:
+              severity: info
+            exp_annotations:
+              summary: "A merchant's webhook endpoint was disabled"
+              description: >-
+                An endpoint failed every delivery for longer than payflow.webhooks.disable-after and
+                was disabled. The merchant has to fix it and enable it again.
+
+  - name: an old generation that stays nearly full warns; a busy one that collects does not
+    interval: 1m
+    input_series:
+      - series: 'jvm_gc_live_data_size_bytes{application="payflow",instance="app:8081"}'
+        values: '900x15'
+      - series: 'jvm_gc_max_data_size_bytes{application="payflow",instance="app:8081"}'
+        values: '1000x15'
+      - series: 'jvm_gc_live_data_size_bytes{application="payflow",instance="app2:8081"}'
+        values: '500 900 500 900 500 900 500 900 500 900 500 900 500 900 500 900'
+      - series: 'jvm_gc_max_data_size_bytes{application="payflow",instance="app2:8081"}'
+        values: '1000x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PayflowHeapPressure
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PayflowHeapPressure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: app:8081
+            exp_annotations:
+              summary: "app:8081 keeps 90% of its old generation live"
+              description: >-
+                After garbage collection, over 85% of the old generation on app:8081 is still in
+                use: the heap is too small for the load, or something is leaking.

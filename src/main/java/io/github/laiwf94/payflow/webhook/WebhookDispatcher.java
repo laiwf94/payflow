@@ -115,6 +115,8 @@ public class WebhookDispatcher implements SmartLifecycle {
     this.clock = clock;
     this.backoff = backoff;
     this.meters = meters;
+    // At zero from startup, so an alert sees the first disabled endpoint as an increase.
+    meters.counter("payflow.webhooks.endpoints_disabled");
     this.permits = new Semaphore(props.concurrency());
     Gauge.builder("payflow.webhooks.in_flight", inFlight, Map::size)
         .description("webhook attempts this instance is making")

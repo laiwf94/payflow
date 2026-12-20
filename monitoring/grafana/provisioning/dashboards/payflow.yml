@@ -1,0 +1,10 @@
+# Loads every dashboard in /var/lib/grafana/dashboards, read-only.
+apiVersion: 1
+providers:
+  - name: payflow
+    folder: payflow
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
