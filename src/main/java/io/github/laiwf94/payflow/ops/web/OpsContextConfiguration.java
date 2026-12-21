@@ -3,6 +3,7 @@ package io.github.laiwf94.payflow.ops.web;
 import io.github.laiwf94.payflow.api.RequestIds;
 import io.github.laiwf94.payflow.ops.OperatorActionLog;
 import io.github.laiwf94.payflow.ops.OperatorActions;
+import io.github.laiwf94.payflow.ops.OpsProperties;
 import io.github.laiwf94.payflow.order.OrderRepository;
 import io.github.laiwf94.payflow.security.ApiKeys;
 import java.time.Clock;
@@ -55,7 +56,8 @@ public class OpsContextConfiguration {
       OperatorActionLog audit,
       OrderRepository orders,
       ObjectMapper json,
-      Clock clock) {
-    return new OpsController(actions, audit, orders, json, clock);
+      Clock clock,
+      OpsProperties props) {
+    return new OpsController(actions, audit, orders, json, clock, props.stuckAfter());
   }
 }

@@ -182,6 +182,19 @@ every alert, and [docs/runbook.md](docs/runbook.md) says what to do about each o
 stuck-order alerts lead to the orders the operator API then shows. Add `--profile pair` to watch
 both instances.
 
+From alert to fixed order, with `OPS=http://127.0.0.1:8081/ops` and `AUTH="Authorization: Bearer
+<operator key>"`: the `PayflowOrdersStuck` alert names the state, its description gives the
+listing, `GET /ops/orders/{id}` shows the version to act on, and a resolve (or a retry once the
+dependency is back) goes through the fences and the audit trail. The order's `traceparent` holds
+the trace id that finds every log line written for it, the operator's action included:
+
+```console
+$ curl -s -H "$AUTH" "$OPS/orders/stuck?state=INVENTORY_RESERVED"
+$ curl -s -H "$AUTH" -H 'Content-Type: application/json' -X POST "$OPS/orders/$ID/resolve" \
+    -d '{"expected_version": 7, "reason": "provider outage, customer asked to stop waiting"}'
+$ curl -s -H "$AUTH" "$OPS/orders/$ID/actions"
+```
+
 Configuration is environment variables; the main ones are listed in
 [application.yml](src/main/resources/application.yml) and the limits in
 [docs/DESIGN.md](docs/DESIGN.md#limits).
@@ -262,7 +275,7 @@ The full contract is [openapi.yaml](src/main/resources/static/openapi.yaml), als
 | `POST /v1/webhook_endpoints/{id}/ping` | Queue a signed `ping` to the endpoint, tried once; `202` with a `Location` to its delivery. |
 | `GET /livez`, `GET /readyz` | Liveness, and readiness (database only; Kafka being down doesn't stop orders). |
 | `GET :8081/actuator/prometheus` | Metrics, on the loopback management port. |
-| `GET :8081/ops/orders/stuck`, `GET :8081/ops/orders/{id}` | Operator API, management port only, with an operator key (`PAYFLOW_OPERATOR_KEYS`): live orders whose step has run `older_than` (default 15 min) with `min_attempts`, longest first; one order with its version, attempts and lease. |
+| `GET :8081/ops/orders/stuck`, `GET :8081/ops/orders/{id}` | Operator API, management port only, with an operator key (`PAYFLOW_OPERATOR_KEYS`): live orders whose step has run `older_than` (default `payflow.ops.stuck-after`, 15 min) with `min_attempts`, longest first; one order with its version, attempts and lease. |
 | `POST :8081/ops/orders/{id}/retry`, `.../resolve` | `{"expected_version", "reason"}`. Retry makes the order due now with a fresh budget; resolve compensates a forward step (`failure.code: operator_resolved`). Refused with `409 version_conflict` on a stale version and `409 order_leased` while a worker holds it. Each action that goes through writes an `operator_actions` row and an `ops.action_taken` event (topic `payflow.ops-events`, never sent to webhooks) in its own transaction. See [DESIGN.md](docs/DESIGN.md#operator-actions). |
 | `GET :8081/ops/orders/{id}/actions` | The order's audit trail: who did what, why, from which version and state to which, with request id and trace span. |
 
@@ -314,6 +327,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 | Webhook delivery log | Over HTTP with the dispatcher sending to a loopback server: the log shows each delivery's latest attempt and the detail every attempt, with bodies cut to 1,024 characters; 25 deliveries in ties page with no repeats or gaps while more arrive, and a cursor is refused on another endpoint, with other filters or in the order listing; a given-up delivery four days old is replayed with a window of its own and retried; a range replay touches only settled deliveries of that endpoint, and 1,001 matches are refused without a change; a ping is signed, logged, tried once and refused on a disabled endpoint. |
 | Contract | The OpenAPI document and Spring's routes must match both ways. Every documented response and every error code it lists is produced by a real request and checked against its schema and headers, nothing undocumented comes back, and the spec's codes are exactly the ones the code can send. |
 | Operator API | Over real sockets: absent from the public port, closed to merchant keys and missing keys, and an operator key opens nothing on `/v1`. Stuck orders by step age, attempts and state, longest first, without finished or parked manual-capture orders. Retry and resolve refused on a stale version, while a worker holds a live lease (whose own write then goes through), and on finished orders; a resolved order compensates to `FAILED` with its event; a worker whose lease ran out is fenced after either action, and a retried order still reads as recovered. Eight operators racing on one version write once. With the real worker mid-authorization, both actions are refused and leave no trace while the worker completes the order; once its lease runs out a resolve goes through, the worker's late write is refused and the compensation voids the hold the provider made. Each action's audit row and `ops.action_taken` event commit with it or not at all, the table refuses updates and deletes, and a `*` webhook endpoint never gets an operator event. |
+| Stuck order, end to end | The packaged jar on a database and broker of its own, with the provider refusing every authorization: Prometheus, loading the shipped rules unchanged, raises `PayflowOrdersStuck` for the order's state; the alert's runbook link and listing lead to exactly that order; a resolve through the operator API, retried past `409 order_leased`, compensates it to `FAILED` with the stock back and nothing charged, and the alert clears. The order's one trace holds the merchant's request, the refused authorizations, the operator's action (whose span is the audit row's), the compensation, every outbox event including `ops.action_taken`, and the consumer's line for each event. |
 | Observability | One correlation id followed from the request through the saga worker to the Kafka consumer in the JSON logs; no API key, provider key or `Bearer` token appears in any log line. |
 | Dashboards and alerts | Every metric, label and label value an alert rule reads is on the scrape of an instance that has completed one order, and every dashboard panel reads a meter the application registers. The stuck-order gauges count, state by state, exactly what the operator API lists, and keep their last count while the database can't be read. promtool tests fire every alert after its `for` and not before, and keep each quiet on a near miss (CI job `monitoring`, with the pinned Prometheus image the compose profile runs). Every alert links to its runbook entry and every entry to an alert; the runbook's PromQL reads real metrics and its SQL plans against the schema. |
 

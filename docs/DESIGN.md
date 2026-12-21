@@ -1659,7 +1659,7 @@ default) and with an operator key of its own:
 
 | Route | What it does |
 |---|---|
-| `GET /ops/orders/stuck` | Live orders whose current step started at least `older_than` ago (ISO-8601, default `PT15M`) and was tried at least `min_attempts` times (default 0), optionally only in the given `state`s, longest-running first, up to `limit` (default 100, at most 500). |
+| `GET /ops/orders/stuck` | Live orders whose current step started at least `older_than` ago (ISO-8601, default `payflow.ops.stuck-after`, `PT15M`) and was tried at least `min_attempts` times (default 0), optionally only in the given `state`s, longest-running first, up to `limit` (default 100, at most 500). |
 | `GET /ops/orders/{id}` | One order with the bookkeeping merchants never see: `version`, `attempt`, `step_started_at` and its age, `next_attempt_at`, whether a worker holds it and until when, `correlation_id` and `traceparent`. |
 | `POST /ops/orders/{id}/retry` | Makes the order due now with a fresh attempt count and step clock. |
 | `POST /ops/orders/{id}/resolve` | Gives up on a forward step and sends the order down its compensation path, with failure code `operator_resolved`. |
@@ -1814,7 +1814,9 @@ queries the database. A count that fails keeps the last numbers, and the age kee
 the oldest start last seen, so a database outage doesn't make stuck orders look recovered.
 Every instance reports the same database-wide numbers, so the rules take their `max`, not their
 sum. A test holds the gauges to the operator API's own listing, state by state, so the alert
-leads an operator to exactly the orders the API then shows.
+leads an operator to exactly the orders the API then shows. The listing's default `older_than`
+is `payflow.ops.stuck-after` itself, not a second 15 minutes, so the two still agree when an
+operator changes it.
 
 **A first event must be an increase.** `increase()` over a counter that first appears at 1 sees
 no increase, so the first failed refund, the first disabled endpoint or the first lost payment
@@ -1950,6 +1952,39 @@ Afterwards, every one of about 1,800 orders exists once and has settled where it
 provider's, inventory's and shipping's own books agree with each order's state. The timeline holds
 exactly each order's outbox events, once each, in order and under the same sequence numbers. The run
 takes about 3.5 minutes and is part of `./gradlew check`.
+
+### A stuck order, end to end
+
+`StuckOrderEndToEndTest` walks an operator's whole loop against the packaged jar, on a Postgres and
+a Redpanda of its own so the stuck-order count is only its order. A Prometheus container, the image
+CI runs promtool from, loads `monitoring/prometheus/alerts.yml` unchanged and the compose
+profile's `payflow` job, with its intervals cut to a second and the test's host as the target.
+
+1. **Stuck.** The provider answers every authorization with a 503, so the order holds its stock
+   in `INVENTORY_RESERVED` and keeps retrying. `payflow.ops.stuck-after` is 5 s, and the saga's
+   attempt and time budgets are raised so it does not compensate by itself first.
+2. **Alert.** `PayflowOrdersStuck` comes up for `state="INVENTORY_RESERVED"`. Its 5-minute hold is
+   the promtool tests' business; this test takes the alert while it is pending, with the same
+   labels and annotations it fires with.
+3. **Find.** The alert's `runbook_url` names the runbook entry, and its description's
+   `GET /ops/orders/stuck?state=INVENTORY_RESERVED` lists exactly this order, with its attempts,
+   step age and `traceparent`.
+4. **Resolve.** The operator reads the version and resolves with a reason. A worker may be mid-step,
+   so the API can answer `409 order_leased` or `409 version_conflict`; the operator reads again and
+   acts on what is there now, as the runbook says. The order goes to `REVERSING_PAYMENT`, which asks
+   the provider whether any authorization half happened, then releases the stock and ends `FAILED`
+   with `failure.code` `operator_resolved`, without the operator's reason. Inventory has its stock
+   back, the provider holds nothing for the order, and the alert clears.
+5. **Follow the trace.** The order's trace is the merchant's own (its `traceparent` was sent with
+   the order). Its log lines hold the request, the retries naming the provider's 503, the
+   operator's resolve with its reason, logged in the span the audit row records, the compensation's
+   transitions, and the consumer's line for each of the five order events. Every outbox event,
+   `ops.action_taken` included, is in the same trace, and no other order's work is.
+
+Writing it found one disagreement: the listing defaulted `older_than` to a fixed 15 minutes while
+the gauge used `payflow.ops.stuck-after`, so an operator who changed the setting got an alert whose
+listing came back empty. The listing now defaults to the setting. The test takes about 30 s and is
+part of `./gradlew check`.
 
 ## Limits
 

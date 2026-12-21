@@ -44,7 +44,6 @@ import tools.jackson.databind.ObjectMapper;
 @RestController
 final class OpsController {
 
-  static final Duration DEFAULT_OLDER_THAN = Duration.ofMinutes(15);
   static final int DEFAULT_LIMIT = 100;
   static final int MAX_LIMIT = 500;
   static final int MAX_REASON = 500;
@@ -54,18 +53,25 @@ final class OpsController {
   private final OrderRepository orders;
   private final ObjectMapper json;
   private final Clock clock;
+  private final Duration defaultOlderThan;
 
+  /**
+   * {@code defaultOlderThan} is {@code payflow.ops.stuck-after}, so the listing a {@code
+   * PayflowOrdersStuck} alert points to shows the orders the alert counted, whatever it is set to.
+   */
   OpsController(
       OperatorActions actions,
       OperatorActionLog audit,
       OrderRepository orders,
       ObjectMapper json,
-      Clock clock) {
+      Clock clock,
+      Duration defaultOlderThan) {
     this.actions = actions;
     this.audit = audit;
     this.orders = orders;
     this.json = json;
     this.clock = clock;
+    this.defaultOlderThan = defaultOlderThan;
   }
 
   /** The body of a retry or resolve: the version the operator saw, and why they act. */
@@ -83,7 +89,7 @@ final class OpsController {
     int max;
     Set<OrderState> wanted = EnumSet.noneOf(OrderState.class);
     try {
-      age = olderThan == null ? DEFAULT_OLDER_THAN : Duration.parse(olderThan);
+      age = olderThan == null ? defaultOlderThan : Duration.parse(olderThan);
       attempts = minAttempts == null ? 0 : Integer.parseInt(minAttempts);
       max = limit == null ? DEFAULT_LIMIT : Integer.parseInt(limit);
     } catch (DateTimeParseException | NumberFormatException e) {

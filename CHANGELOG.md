@@ -25,6 +25,30 @@ notes on GitHub link here.
 
 ### Added
 
+- W3C trace context (#30): every API request is a span, a child of the caller's `traceparent`
+  when it sends a valid one. An order keeps the `traceparent` it was created with (V41), and each
+  saga or refund pass, each provider call (with a `traceparent` header), each outbox event (sent
+  as a Kafka header) and the consumer's handling of it joins that trace with a span of its own.
+  Log lines carry `trace_id` and `span_id`.
+- An operator API on the management port (#30), behind operator keys of its own
+  (`PAYFLOW_OPERATOR_KEYS`): `GET /ops/orders/stuck` by step age, attempts and state,
+  `GET /ops/orders/{id}`, and `retry` and `resolve` actions that take the version the operator saw
+  and a reason, refused with `409 version_conflict` or `409 order_leased` rather than racing a
+  worker. A resolved order compensates with `failure.code` `operator_resolved`.
+- An append-only audit trail (#30): each action writes an `operator_actions` row (V43) and an
+  `ops.action_taken` event on `payflow.ops-events`, in the transaction that makes it, and
+  `GET /ops/orders/{id}/actions` lists them. Webhooks never carry operator events.
+- Prometheus alert rules with promtool tests run in CI, a Grafana dashboard and a `monitoring`
+  compose profile (#30), with stuck orders as metrics (`payflow_orders_stuck`,
+  `payflow_orders_oldest_step_age_seconds`, set by `payflow.ops.stuck-after` and
+  `stuck-sample-interval`). A contract test holds every rule and panel to the real scrape.
+- `docs/runbook.md` (#30): symptom, queries, likely causes and safe actions for every alert,
+  linked from each rule's `runbook_url`.
+- Outage and end-to-end tests (#30): Postgres and then Redpanda frozen for 30 s each under load
+  with every order's money, stock, shipment and events checked afterwards; and a stuck order found
+  from the real alert in a real Prometheus, resolved through the operator API and followed through
+  its trace.
+
 - Per-merchant API rate limits (#29): a token bucket per merchant on each instance, by default
   bursts of 50 refilling at 50 requests a second, about a quarter of what a 4-vCPU instance
   completes (`PAYFLOW_RATE_LIMIT_RATE`, `_BURST`, and
@@ -342,6 +366,10 @@ notes on GitHub link here.
   extension call for re-authorization to work.
 
 ### Fixed
+
+- `GET /ops/orders/stuck` defaults `older_than` to `payflow.ops.stuck-after` instead of a fixed
+  15 minutes, so a `PayflowOrdersStuck` alert's listing shows the orders it counted when the
+  setting is changed (#30).
 
 - `/readyz` hung, instead of answering 503, while Postgres had stopped answering without closing
   its sockets (a hung primary, a stalled disk, a partition): Spring Boot's database check asks a
