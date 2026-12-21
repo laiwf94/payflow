@@ -177,7 +177,8 @@ $ docker compose --profile monitoring up -d --build
 Prometheus on `127.0.0.1:9090` loads payflow's alert rules (`/alerts` lists them), and Grafana on
 `127.0.0.1:3000` opens on payflow's dashboard. The rules, their promtool tests and the dashboard
 are in [monitoring/](monitoring/); [docs/DESIGN.md](docs/DESIGN.md#dashboards-and-alerts) lists
-every alert. `payflow_orders_stuck{state}` counts what `GET /ops/orders/stuck` lists, so the
+every alert, and [docs/runbook.md](docs/runbook.md) says what to do about each one (every alert's
+`runbook_url` links to its entry). `payflow_orders_stuck{state}` counts what `GET /ops/orders/stuck` lists, so the
 stuck-order alerts lead to the orders the operator API then shows. Add `--profile pair` to watch
 both instances.
 
@@ -314,12 +315,12 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 | Contract | The OpenAPI document and Spring's routes must match both ways. Every documented response and every error code it lists is produced by a real request and checked against its schema and headers, nothing undocumented comes back, and the spec's codes are exactly the ones the code can send. |
 | Operator API | Over real sockets: absent from the public port, closed to merchant keys and missing keys, and an operator key opens nothing on `/v1`. Stuck orders by step age, attempts and state, longest first, without finished or parked manual-capture orders. Retry and resolve refused on a stale version, while a worker holds a live lease (whose own write then goes through), and on finished orders; a resolved order compensates to `FAILED` with its event; a worker whose lease ran out is fenced after either action, and a retried order still reads as recovered. Eight operators racing on one version write once. With the real worker mid-authorization, both actions are refused and leave no trace while the worker completes the order; once its lease runs out a resolve goes through, the worker's late write is refused and the compensation voids the hold the provider made. Each action's audit row and `ops.action_taken` event commit with it or not at all, the table refuses updates and deletes, and a `*` webhook endpoint never gets an operator event. |
 | Observability | One correlation id followed from the request through the saga worker to the Kafka consumer in the JSON logs; no API key, provider key or `Bearer` token appears in any log line. |
-| Dashboards and alerts | Every metric, label and label value an alert rule reads is on the scrape of an instance that has completed one order, and every dashboard panel reads a meter the application registers. The stuck-order gauges count, state by state, exactly what the operator API lists, and keep their last count while the database can't be read. promtool tests fire every alert after its `for` and not before, and keep each quiet on a near miss (CI job `monitoring`, with the pinned Prometheus image the compose profile runs). |
+| Dashboards and alerts | Every metric, label and label value an alert rule reads is on the scrape of an instance that has completed one order, and every dashboard panel reads a meter the application registers. The stuck-order gauges count, state by state, exactly what the operator API lists, and keep their last count while the database can't be read. promtool tests fire every alert after its `for` and not before, and keep each quiet on a near miss (CI job `monitoring`, with the pinned Prometheus image the compose profile runs). Every alert links to its runbook entry and every entry to an alert; the runbook's PromQL reads real metrics and its SQL plans against the schema. |
 
 All of it runs against real Postgres and Redpanda through Testcontainers.
 
 ```console
-$ ./gradlew check          # format, Error Prone, 995 tests, 90% line coverage floor (currently 95%)
+$ ./gradlew check          # format, Error Prone, 998 tests, 90% line coverage floor (currently 95%)
 $ ./bench/run.sh           # end-to-end benchmark: 5 runs per rate, median and spread
 $ ./bench/compare.py A B   # diff two benchmark results, flagging what is beyond the noise
 $ ./bench/timers.sh        # 10,000 timers due in one second, three instances

@@ -105,8 +105,10 @@ tasks.test {
     providers.gradleProperty("chaosTries").orNull?.let { systemProperty("payflow.chaos.tries", it) }
     // WebhookGuideTest runs the examples in the receiver's guide, so editing it reruns the tests.
     inputs.file("docs/webhooks.md")
-    // MonitoringContractTest checks the alert rules, the dashboard and the compose profile.
+    // MonitoringContractTest checks the alert rules, the dashboard, the runbook and the compose
+    // profile.
     inputs.dir("monitoring")
+    inputs.file("docs/runbook.md")
     inputs.file("docker-compose.yml")
     inputs.file(".github/workflows/ci.yml")
     maxHeapSize = "1g"

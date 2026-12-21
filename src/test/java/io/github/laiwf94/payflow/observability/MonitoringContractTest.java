@@ -14,6 +14,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -21,10 +22,12 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.yaml.snakeyaml.Yaml;
 import tools.jackson.databind.JsonNode;
@@ -39,6 +42,10 @@ import tools.jackson.databind.ObjectMapper;
  * <p>The dashboard is held to the same names, except that a panel may also show a meter that only
  * appears once its first event happens (a retry, a rate-limited request), provided the source
  * registers a meter of that name.
+ *
+ * <p>The runbook, docs/runbook.md, is held to both: every alert links to its entry and every entry
+ * belongs to an alert, in the same order and with all four parts; its PromQL obeys the dashboard's
+ * rule; and its SQL is read-only and plans against the migrated schema.
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -50,6 +57,19 @@ class MonitoringContractTest {
   static final Path RULES = Path.of("monitoring/prometheus/alerts.yml");
   static final Path DASHBOARD = Path.of("monitoring/grafana/dashboards/payflow.json");
   static final Path SCRAPE_CONFIG = Path.of("monitoring/prometheus/prometheus.yml");
+  static final Path RUNBOOK = Path.of("docs/runbook.md");
+
+  /** Where an alert's runbook_url points: the runbook on the default branch, at its entry. */
+  static final String RUNBOOK_URL = "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#";
+
+  /** What every runbook entry has, in this order. */
+  static final List<String> RUNBOOK_PARTS =
+      List.of("**Symptom.**", "**Query.**", "**Likely causes.**", "**Safe actions.**");
+
+  static final Pattern HEADING = Pattern.compile("^## (.+)$", Pattern.MULTILINE);
+  static final Pattern CODE_BLOCK =
+      Pattern.compile("^```(\\w*)\\n(.*?)^```$", Pattern.MULTILINE | Pattern.DOTALL);
+  static final Pattern ANCHOR_LINK = Pattern.compile("\\]\\(#([^)]+)\\)");
 
   /** Labels Prometheus adds to every scraped series, and the bucket bound of a histogram. */
   static final Set<String> ADDED_LABELS = Set.of("instance", "job", "le");
@@ -70,6 +90,7 @@ class MonitoringContractTest {
 
   @LocalServerPort int port;
   @LocalManagementPort int managementPort;
+  @Autowired JdbcTemplate jdbc;
 
   /** Metric name to the label names and values seen on it. */
   private final Map<String, Map<String, Set<String>>> scraped = new HashMap<>();
@@ -100,6 +121,41 @@ class MonitoringContractTest {
         }
       }
     }
+  }
+
+  /** The runbook's second-level sections, heading to body, in the order they appear. */
+  static Map<String, String> runbookSections() throws IOException {
+    String doc = Files.readString(RUNBOOK);
+    Map<String, String> out = new LinkedHashMap<>();
+    Matcher h = HEADING.matcher(doc);
+    String heading = null;
+    int start = 0;
+    while (h.find()) {
+      if (heading != null) {
+        out.put(heading, doc.substring(start, h.start()));
+      }
+      heading = h.group(1).strip();
+      start = h.end();
+    }
+    if (heading != null) {
+      out.put(heading, doc.substring(start));
+    }
+    return out;
+  }
+
+  /** GitHub's anchor for a heading: lower case, punctuation dropped, spaces as hyphens. */
+  static String anchor(String heading) {
+    return heading.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9 _-]", "").replace(' ', '-');
+  }
+
+  /** The bodies of the fenced blocks of one language in a piece of the runbook. */
+  static List<String> codeBlocks(String text, String language) {
+    return CODE_BLOCK
+        .matcher(text)
+        .results()
+        .filter(r -> r.group(1).equals(language))
+        .map(r -> r.group(2).strip())
+        .toList();
   }
 
   @SuppressWarnings("unchecked")
@@ -306,5 +362,73 @@ class MonitoringContractTest {
                 .map(r -> r.group())
                 .toList());
     assertThat(composeImages).hasSize(1).isEqualTo(ciImages);
+  }
+
+  @Test
+  void everyAlertLinksToItsRunbookEntryAndEveryEntryToAnAlert() throws IOException {
+    Map<String, String> sections = runbookSections();
+    List<String> alerts = new ArrayList<>();
+    for (Map<String, Object> rule : rules()) {
+      String name = (String) rule.get("alert");
+      alerts.add(name);
+      @SuppressWarnings("unchecked")
+      Map<String, String> annotations = (Map<String, String>) rule.get("annotations");
+      assertThat(annotations.get("runbook_url")).as(name).isEqualTo(RUNBOOK_URL + anchor(name));
+      assertThat(sections).as("runbook entry for " + name).containsKey(name);
+      String body = sections.get(name);
+      int at = -1;
+      for (String part : RUNBOOK_PARTS) {
+        int next = body.indexOf(part);
+        assertThat(next).as(name + " has " + part + " after the part before it").isGreaterThan(at);
+        at = next;
+      }
+      assertThat(codeBlocks(body, "promql")).as(name + " has a PromQL query").isNotEmpty();
+    }
+    // Entries for alerts that no longer exist mislead; entries follow the rules' order.
+    List<String> entries = sections.keySet().stream().filter(h -> h.startsWith("Payflow")).toList();
+    assertThat(entries).isEqualTo(alerts);
+    // Links between entries go somewhere.
+    Set<String> anchors = new HashSet<>();
+    sections.keySet().forEach(h -> anchors.add(anchor(h)));
+    List<String> links =
+        ANCHOR_LINK.matcher(Files.readString(RUNBOOK)).results().map(r -> r.group(1)).toList();
+    assertThat(links).isNotEmpty();
+    assertThat(anchors).containsAll(links);
+  }
+
+  @Test
+  void everyRunbookQueryReadsMetricsTheApplicationExposes() throws IOException {
+    Set<String> source = registeredInSource();
+    List<String> problems = new ArrayList<>();
+    int queries = 0;
+    for (Map.Entry<String, String> section : runbookSections().entrySet()) {
+      for (String expr : codeBlocks(section.getValue(), "promql")) {
+        queries++;
+        Set<String> lazy = new HashSet<>();
+        Matcher sel = SELECTOR.matcher(expr);
+        while (sel.find()) {
+          if (family(sel.group(1)) == null && registered(sel.group(1), source)) {
+            lazy.add(sel.group(1));
+          }
+        }
+        problems.addAll(problems(section.getKey(), expr.replaceAll("\\s+", " "), lazy));
+      }
+    }
+    assertThat(queries).isGreaterThanOrEqualTo(rules().size());
+    assertThat(problems).isEmpty();
+  }
+
+  @Test
+  void everyRunbookSqlQueryIsReadOnlyAndPlansAgainstTheSchema() throws IOException {
+    List<String> queries = new ArrayList<>();
+    runbookSections().values().forEach(body -> queries.addAll(codeBlocks(body, "sql")));
+    assertThat(queries).isNotEmpty();
+    for (String sql : queries) {
+      String statement = sql.endsWith(";") ? sql.substring(0, sql.length() - 1) : sql;
+      assertThat(statement).as("one statement").doesNotContain(";");
+      assertThat(statement.toUpperCase(Locale.ROOT)).as(sql).startsWith("SELECT");
+      // EXPLAIN plans the query without running it: every table and column must exist.
+      assertThat(jdbc.queryForList("EXPLAIN " + statement)).as(sql).isNotEmpty();
+    }
   }
 }

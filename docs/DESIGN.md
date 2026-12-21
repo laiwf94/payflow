@@ -1834,6 +1834,17 @@ request) as long as the source registers a meter of that name. CI's `monitoring`
 `promtool check rules`, the rule tests and `promtool check config` with the Prometheus image the
 compose profile pins, by digest; the test checks that the two pins agree.
 
+**A runbook entry for every alert.** [docs/runbook.md](runbook.md) has one entry per alert, in
+the rules' order: the symptom, PromQL and read-only SQL to look with, the likely causes and the
+safe actions, including what not to do (move orders with SQL, resolve a compensation, delete
+outbox rows). Each rule's `runbook_url` annotation links to its entry, so the link travels with
+the alert into Alertmanager and Grafana, and the promtool tests expect it. The same contract test
+holds the runbook to the alerts and to the application: every alert links to an entry by its
+anchor and every entry belongs to an alert, in the same order, with all four parts; every PromQL
+query passes the dashboard's check against the scrape; and every SQL query is a single `SELECT`
+that Postgres plans (`EXPLAIN`) against the migrated schema, so a renamed column breaks the build
+rather than the operator's query mid-incident.
+
 The promtool tests give every alert a case that fires, after its `for` and not before, and a near
 miss that doesn't: errors from the in-process simulators are not the API's, two instances
 reporting the same stuck order count once, a burst of bulkhead rejections or of queued

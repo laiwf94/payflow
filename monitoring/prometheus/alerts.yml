@@ -4,7 +4,8 @@
 # Every payflow meter carries application="payflow". Counters are per instance, so rules sum them.
 # Gauges that describe the whole database (stuck orders, the outbox backlog) read the same on every
 # instance, so rules take their max instead. Severity: critical wants a human now; warning wants
-# one today; info is for the merchant-facing team.
+# one today; info is for the merchant-facing team. Each alert's runbook_url links to its entry in
+# docs/runbook.md: symptom, queries, likely causes and safe actions.
 groups:
   - name: payflow
     rules:
@@ -14,6 +15,7 @@ groups:
         labels:
           severity: critical
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowinstancedown"
           summary: "payflow instance {{ $labels.instance }} is down"
           description: >-
             Prometheus has not scraped {{ $labels.instance }} for 2 minutes. Its leases run out
@@ -27,6 +29,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowordersstuck"
           summary: "Stuck orders in {{ $labels.state }}: {{ $value | humanize }}"
           description: >-
             Live orders in {{ $labels.state }} whose current step started more than
@@ -42,6 +45,7 @@ groups:
         labels:
           severity: critical
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowcompensationstuck"
           summary: "Orders stuck undoing work in {{ $labels.state }}: {{ $value | humanize }}"
           description: >-
             A compensation retries until it succeeds, so an order here may hold stock or a charge
@@ -54,6 +58,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowoutboxbacklog"
           summary: "Order events are {{ $value | humanizeDuration }} behind"
           description: >-
             The oldest unpublished outbox event is over 2 minutes old: events are not reaching
@@ -68,6 +73,7 @@ groups:
         labels:
           severity: critical
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowapierrors"
           summary: "{{ $value | humanizePercentage }} of API requests fail with 5xx"
           description: >-
             More than 2% of /v1 requests answered 5xx for 5 minutes. 503 unavailable means the
@@ -82,6 +88,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowapilatencyhigh"
           summary: "API p99 latency is {{ $value | humanizeDuration }}"
           description: >-
             The 99th percentile of /v1 request time has been over 250 ms for 10 minutes (the
@@ -93,6 +100,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowdatabaseconnectiontimeouts"
           summary: "{{ $labels.instance }} timed out waiting for a database connection"
           description: >-
             Requests or workers on {{ $labels.instance }} gave up waiting for a pooled
@@ -104,6 +112,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowdatabasepoolsaturated"
           summary: "{{ $labels.instance }} has threads queued for a database connection"
           description: >-
             Threads on {{ $labels.instance }} have been waiting for a pooled connection for 5
@@ -115,6 +124,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowproviderbackoff"
           summary: "{{ $labels.dependency }} has been asking payflow to back off for 10 minutes"
           description: >-
             Calls to {{ $labels.dependency }} keep being held back by its 429 or 503 Retry-After
@@ -126,6 +136,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowbulkheadsaturated"
           summary: "Calls to {{ $labels.dependency }} have been filling its bulkhead for 15 minutes"
           description: >-
             Every slot for {{ $labels.dependency }} is taken and further calls are deferred: the
@@ -136,6 +147,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowunknownpaymentoutcomes"
           summary: "{{ $labels.operation }} calls that got no answer in 15 minutes: {{ $value | humanize }}"
           description: >-
             The payment provider timed out or dropped the connection on more than 5
@@ -147,6 +159,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowrefundsfailed"
           summary: "A refund failed in the last 15 minutes"
           description: >-
             The provider refused a refund, or part of a split refund. The customer did not get
@@ -157,6 +170,7 @@ groups:
         labels:
           severity: info
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowwebhookendpointdisabled"
           summary: "A merchant's webhook endpoint was disabled"
           description: >-
             An endpoint failed every delivery for longer than payflow.webhooks.disable-after and
@@ -170,6 +184,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowheappressure"
           summary: "{{ $labels.instance }} keeps {{ $value | humanizePercentage }} of its old generation live"
           description: >-
             After garbage collection, over 85% of the old generation on {{ $labels.instance }}
