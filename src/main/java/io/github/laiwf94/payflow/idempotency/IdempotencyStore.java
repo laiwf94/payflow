@@ -5,9 +5,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -163,6 +165,47 @@ public class IdempotencyStore {
             .param("token", token)
             .update()
         == 1;
+  }
+
+  /**
+   * Passes every completed response the merchant's keys hold whose body contains {@code needle}
+   * through {@code rewrite} and stores what comes back, in the caller's transaction. The rows are
+   * locked first, so a request completing its key at the same moment either committed before (and
+   * is rewritten here) or waits for this transaction. A replay then answers with the rewritten
+   * body. Returns how many bodies changed.
+   */
+  public int rewriteResponses(String merchant, String needle, UnaryOperator<String> rewrite) {
+    record Stored(String key, String body) {}
+    List<Stored> rows =
+        jdbc.sql(
+                """
+                SELECT idem_key, response_body FROM idempotency_keys
+                WHERE merchant_id = :merchant AND response_body IS NOT NULL
+                  AND strpos(response_body, :needle) > 0
+                ORDER BY idem_key
+                FOR UPDATE
+                """)
+            .param("merchant", merchant)
+            .param("needle", needle)
+            .query((rs, n) -> new Stored(rs.getString(1), rs.getString(2)))
+            .list();
+    int changed = 0;
+    for (Stored row : rows) {
+      String body = rewrite.apply(row.body());
+      if (!body.equals(row.body())) {
+        changed +=
+            jdbc.sql(
+                    """
+                    UPDATE idempotency_keys SET response_body = :body
+                    WHERE merchant_id = :merchant AND idem_key = :key
+                    """)
+                .param("body", body)
+                .param("merchant", merchant)
+                .param("key", row.key())
+                .update();
+      }
+    }
+    return changed;
   }
 
   /** Forgets an in-progress claim, after a failure that left nothing behind. */

@@ -231,6 +231,48 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/KeyReused'
+  /v1/orders/{id}/redact:
+    post:
+      operationId: redactOrder
+      summary: Erase the customer's personal data from an order that has ended
+      description: |
+        Overwrites the order's shipping address with only its `country`, sets `redacted_at`
+        and writes `order.redacted`, all in one transaction. The address goes from everywhere
+        payflow keeps it: the order, and every stored answer that an Idempotency-Key replay
+        sends again (a replay of the order's create shows the redacted address). Events, the
+        timeline and webhook deliveries never carry an address. The order keeps its state, its
+        money and its items, and refunds go on working. Accepted once the order has ended
+        (COMPLETED, FAILED, CANCELLED, PARTIALLY_REFUNDED or REFUNDED). Asking again answers
+        with the order as it is and writes nothing.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Traceparent'
+      responses:
+        '200':
+          description: The order, redacted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/RedactConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/KeyReused'
   /v1/orders/{id}/capture:
     post:
       operationId: captureOrder
@@ -1050,6 +1092,22 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    RedactConflict:
+      description: |
+        The order is still being worked on and needs its address for the shipment
+        (`order_not_redactable`): cancel it, or wait until it is COMPLETED, FAILED, CANCELLED,
+        PARTIALLY_REFUNDED or REFUNDED. Or a request with this Idempotency-Key is still running
+        (`idempotency_key_in_use`).
+      x-error-codes: [order_not_redactable, idempotency_key_in_use]
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+        Idempotent-Replayed:
+          $ref: '#/components/headers/IdempotentReplayed'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     RefundsConflict:
       description: |
         Only a COMPLETED or PARTIALLY_REFUNDED order with money left to refund can be refunded
@@ -1406,6 +1464,15 @@ components:
         country:
           type: string
           pattern: '^[A-Z]{2}$'
+    RedactedAddress:
+      type: object
+      additionalProperties: false
+      required: [country]
+      description: What is left of an address once the order was redacted.
+      properties:
+        country:
+          type: string
+          pattern: '^[A-Z]{2}$'
     Order:
       type: object
       additionalProperties: false
@@ -1431,7 +1498,10 @@ components:
           items:
             $ref: '#/components/schemas/LineItem'
         shipping_address:
-          $ref: '#/components/schemas/Address'
+          description: The address as given, or only its country once `redacted_at` is set.
+          oneOf:
+            - $ref: '#/components/schemas/Address'
+            - $ref: '#/components/schemas/RedactedAddress'
         payment_method:
           type: string
           description: The first tender's method; for an order paid one way, its only one.
@@ -1536,6 +1606,12 @@ components:
               description: >-
                 Minor units that `PENDING` refunds are returning, on top of
                 `payment.refunded_amount`.
+        redacted_at:
+          type: string
+          format: date-time
+          description: >-
+            When the customer's personal data was erased (`POST /v1/orders/{id}/redact`).
+            Present only on a redacted order, whose `shipping_address` then has only `country`.
         created_at:
           type: string
           format: date-time
@@ -1629,7 +1705,7 @@ components:
           type: string
           description: >-
             `order.<state>` when the order changed state, `order.cancel_requested`,
-            `order.capture_requested`, `order.payment_reauthorized`, or one of
+            `order.capture_requested`, `order.payment_reauthorized`, `order.redacted`, or one of
             `refund.created`, `refund.succeeded` and `refund.failed` for one of its refunds. A
             refund that succeeds is followed by the order's `order.partially_refunded` or
             `order.refunded`.
@@ -1662,13 +1738,13 @@ components:
       description: |
         An event type an endpoint can subscribe to, or `*` for every type. Most are events the
         order's stream carries: `order.created`, `order.cancel_requested`,
-        `order.capture_requested`, `order.payment_reauthorized`, one per state the
+        `order.capture_requested`, `order.payment_reauthorized`, `order.redacted`, one per state the
         order can move to, and one per refund change. `webhook_endpoint.disabled` says payflow
         disabled one of the merchant's endpoints because every attempt to deliver to it failed
         for three days; that endpoint gets it once as a final notice whatever its filter says.
       enum:
         ['*', order.created, order.cancel_requested, order.capture_requested,
-         order.payment_reauthorized, order.inventory_reserved,
+         order.payment_reauthorized, order.redacted, order.inventory_reserved,
          order.payment_authorized, order.payment_captured, order.completed,
          order.cancelling_shipment, order.reversing_payment, order.releasing_inventory,
          order.failed, order.cancelled, order.partially_refunded, order.refunded,
@@ -2005,7 +2081,7 @@ components:
               enum:
                 [invalid_argument, invalid_cursor, unauthenticated, not_found, method_not_allowed,
                  not_acceptable, order_not_cancellable, order_not_capturable,
-                 order_not_refundable,
+                 order_not_refundable, order_not_redactable,
                  order_reference_in_use, refund_exceeds_captured, refund_exceeds_purchased,
                  webhook_endpoint_limit_reached, idempotency_key_in_use, payload_too_large,
                  unsupported_media_type, idempotency_key_reused, rate_limited, internal,

@@ -507,6 +507,7 @@ class OrderSchemaTest {
             Instant.now(),
             "corr",
             null,
+            null,
             0,
             Instant.now(),
             Instant.now()));

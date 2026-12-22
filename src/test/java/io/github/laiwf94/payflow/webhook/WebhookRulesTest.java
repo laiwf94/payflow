@@ -20,10 +20,11 @@ class WebhookRulesTest {
             "order.created",
             "order.cancel_requested",
             "order.capture_requested",
-            "order.payment_reauthorized")
+            "order.payment_reauthorized",
+            "order.redacted")
         .endsWith(
             "refund.created", "refund.succeeded", "refund.failed", "webhook_endpoint.disabled")
-        .hasSize(4 + OrderState.values().length - 1 + 3 + 1)
+        .hasSize(5 + OrderState.values().length - 1 + 3 + 1)
         .doesNotContain("order.pending", "*", WebhookEvents.PING);
     for (OrderState s : OrderState.values()) {
       if (s != OrderState.PENDING) {

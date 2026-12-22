@@ -16,7 +16,9 @@ import java.util.UUID;
  * captureRequested} says a manual order's capture was asked for. {@code refunds} holds the order's
  * newest refunds and what its pending ones are returning. {@code tenders} are the order's {@link
  * Payment} rows by position; {@code paymentMethod} is the first tender's method, and {@code
- * payment} sums the money across tenders, so both read as before for an order paid one way.
+ * payment} sums the money across tenders, so both read as before for an order paid one way. {@code
+ * redactedAt} is set once the order's personal data was redacted, and its {@code shippingAddress}
+ * then has only its country.
  */
 public record OrderResponse(
     UUID id,
@@ -36,6 +38,7 @@ public record OrderResponse(
     Shipment shipment,
     Failure failure,
     Refunds refunds,
+    Instant redactedAt,
     Instant createdAt,
     Instant updatedAt) {
 
@@ -174,6 +177,7 @@ public record OrderResponse(
                 .toList(),
             refunds.hasMore(),
             refunds.pendingMinor()),
+        o.redactedAt(),
         o.createdAt(),
         o.updatedAt());
   }

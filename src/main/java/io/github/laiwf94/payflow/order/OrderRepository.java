@@ -37,6 +37,14 @@ public class OrderRepository {
 
   private static final TypeReference<List<LineItem>> ITEMS = new TypeReference<>() {};
 
+  /** The states {@link OrderState#isTerminal()} names, as stored. */
+  private static final List<String> FINISHED =
+      java.util.Arrays.stream(OrderState.values())
+          .filter(OrderState::isTerminal)
+          .map(Enum::name)
+          .sorted()
+          .toList();
+
   private final JdbcClient jdbc;
   private final ObjectMapper json;
 
@@ -509,6 +517,31 @@ public class OrderRepository {
   }
 
   /**
+   * Redacts the personal data of the merchant's finished order: the shipping address keeps only its
+   * country, and {@code redacted_at} records when. The order gets a new version, the sequence
+   * number of its {@code order.redacted} event. A finished order is never leased and no step reads
+   * its address again, so this needs no lease. Empty, writing nothing, when the order doesn't exist
+   * for this merchant, is still in the saga, or was redacted before.
+   */
+  public Optional<Order> redact(String merchantId, UUID id, Instant now) {
+    return jdbc.sql(
+            """
+            UPDATE orders SET
+                shipping_address = jsonb_build_object('country', shipping_address -> 'country'),
+                redacted_at = :now, version = version + 1, updated_at = :now
+            WHERE id = :id AND merchant_id = :merchant AND redacted_at IS NULL
+              AND state IN (:states)
+            RETURNING *
+            """)
+        .param("now", ts(now))
+        .param("id", id)
+        .param("merchant", merchantId)
+        .param("states", FINISHED)
+        .query((rs, n) -> map(rs))
+        .optional();
+  }
+
+  /**
    * Live orders whose current step started before {@code startedBefore} and has been tried at least
    * {@code minAttempts} times, in any of {@code states} (all when empty), longest-running first.
    * Manual-capture orders parked until the merchant captures them are waiting, not stuck, and are
@@ -714,6 +747,7 @@ public class OrderRepository {
         instant(rs, "next_attempt_at"),
         rs.getString("correlation_id"),
         rs.getString("traceparent"),
+        instant(rs, "redacted_at"),
         rs.getLong("version"),
         instant(rs, "created_at"),
         instant(rs, "updated_at"));

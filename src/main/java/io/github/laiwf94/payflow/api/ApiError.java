@@ -21,6 +21,7 @@ public enum ApiError {
   ORDER_NOT_CANCELLABLE(409, "order_not_cancellable"),
   ORDER_NOT_CAPTURABLE(409, "order_not_capturable"),
   ORDER_NOT_REFUNDABLE(409, "order_not_refundable"),
+  ORDER_NOT_REDACTABLE(409, "order_not_redactable"),
   ORDER_REFERENCE_IN_USE(409, "order_reference_in_use"),
   REFUND_EXCEEDS_CAPTURED(409, "refund_exceeds_captured"),
   REFUND_EXCEEDS_PURCHASED(409, "refund_exceeds_purchased"),

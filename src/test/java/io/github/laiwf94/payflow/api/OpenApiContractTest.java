@@ -150,8 +150,9 @@ class OpenApiContractTest {
     record("GET /v1/orders/{id}/events", api.get("/v1/orders/" + missing + "/events"));
     record("GET /v1/orders/{id}/events", anonymous.get("/v1/orders/" + missing + "/events"));
 
-    // POST /v1/orders/{id}/refund, /cancel and /capture, on an order that hasn't been captured
-    for (String action : List.of("refund", "cancel", "capture")) {
+    // POST /v1/orders/{id}/refund, /cancel, /capture and /redact, on an order that hasn't been
+    // captured
+    for (String action : List.of("refund", "cancel", "capture", "redact")) {
       String op = "POST /v1/orders/{id}/" + action;
       String path = "/v1/orders/" + pending + "/" + action;
       record(op, api.post(path, null, "Idempotency-Key", "has space"));
@@ -179,6 +180,9 @@ class OpenApiContractTest {
     // An order that captures automatically can't be captured on request, and the refusal replays.
     record("POST /v1/orders/{id}/capture", api.post("/v1/orders/" + pending + "/capture", null));
     replayed("POST /v1/orders/{id}/capture", 409, "/v1/orders/" + pending + "/capture", null);
+    // An order still in the saga needs its address, and the refusal replays.
+    record("POST /v1/orders/{id}/redact", api.post("/v1/orders/" + pending + "/redact", null));
+    replayed("POST /v1/orders/{id}/redact", 409, "/v1/orders/" + pending + "/redact", null);
     record("POST /v1/orders/{id}/cancel", api.post("/v1/orders/" + pending + "/cancel", null));
     replayed("POST /v1/orders/{id}/cancel", 202, "/v1/orders/" + pending + "/cancel", null);
 
@@ -203,6 +207,12 @@ class OpenApiContractTest {
     record("POST /v1/orders/{id}/cancel", api.post("/v1/orders/" + done + "/cancel", null));
     record("POST /v1/orders/{id}/refund", api.post("/v1/orders/" + done + "/refund", null));
     replayed("POST /v1/orders/{id}/refund", 202, "/v1/orders/" + done + "/refund", null);
+    Api.Response redacted = api.post("/v1/orders/" + done + "/redact", null);
+    record("POST /v1/orders/{id}/redact", redacted);
+    assertThat(redacted.json().get("shipping_address").toString())
+        .isEqualTo("{\"country\":\"NL\"}");
+    replayed("POST /v1/orders/{id}/redact", 200, "/v1/orders/" + done + "/redact", null);
+    record("GET /v1/orders/{id}", api.get("/v1/orders/" + done));
 
     // POST and GET /v1/orders/{id}/refunds
     String refundable = createdOrderId();

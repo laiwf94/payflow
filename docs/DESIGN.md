@@ -1852,6 +1852,47 @@ miss that doesn't: errors from the in-process simulators are not the API's, two 
 reporting the same stuck order count once, a burst of bulkhead rejections or of queued
 connections is not saturation, and a failed refund stops firing once the window has passed it.
 
+## Erasing personal data
+
+The only personal data payflow holds is an order's shipping address: a name, two street lines, a
+city and a postal code, beside a country. It is stored in two places. One is the order row, which
+the saga reads when it books the shipment. The other is the stored answer of each request whose
+response showed the order, kept for 24 hours for idempotent replays: the create's `201`, and the
+`202` of a cancel, capture or full refund. Events never carry it, so neither do the outbox, the
+Kafka topic, the timeline or webhook deliveries. A create's request body is kept only as its
+SHA-256, to tell a retry from a different request.
+
+`POST /v1/orders/{id}/redact` erases it from both, in one transaction:
+
+1. The order row is updated with `shipping_address = {"country": ...}`, `redacted_at` set and a new
+   version. The update is conditional (`redacted_at IS NULL` and a finished state), so two
+   redactions can't both happen and a refused one writes nothing.
+2. Every stored answer of the merchant's that mentions the order's id is locked and parsed, the
+   `shipping_address` of the object whose `id` is the order is replaced with the redacted one,
+   and the answer is stored again with every other field in its place. A replay of the create
+   then answers with the order as it now is; that is the one exception to a replay being the first
+   answer byte for byte.
+3. `order.redacted` is written to the outbox under the new version, so the merchant's timeline and
+   webhooks say it happened, in order with the order's other events.
+
+Only a finished order can be redacted (`COMPLETED`, `PARTIALLY_REFUNDED`, `REFUNDED`, `FAILED`,
+`CANCELLED`); anything else is `409 order_not_redactable`, because a live order still needs its
+address for the shipment. A finished order is never leased, and no step reads its address again,
+so the redaction needs no lease and can't race the saga. Refunds can still run: they lock the
+order row (`FOR NO KEY UPDATE`), as the redaction's update does, so the two take turns. If a full
+refund commits first, its stored answer, which shows the order, is already there when the
+redaction scans for answers and is rewritten; if the redaction commits first, the refund reads the
+redacted row. Redacting again answers with the order as it is and writes nothing, with or without
+an idempotency key. The database holds the rule as well: `orders_redacted_finished` (V44,
+validated by V45) refuses a redacted row in a live state or one whose address has anything but its
+country.
+
+`OrderRedactionTest` proves it by scanning the text form of every row of every table, partitions
+through their parent, for each original value. Before the redaction the values are found in
+`orders` and `idempotency_keys` and nowhere else; afterwards in no table at all, with an endpoint
+whose deliveries never get through so they stay pending, and with six redactions racing a full
+refund of the same order. Switching off the rewrite of stored answers fails all three tests.
+
 ## Idempotency keys
 
 Every POST under `/v1` needs an `Idempotency-Key`. The rules are Stripe's: the same key and the
@@ -1881,7 +1922,8 @@ Releasing the claim needs the database too; if that fails, the claim's lock runs
 and until then a retry is told `409 idempotency_key_in_use`, which a client retries as well. A
 read whose transaction can't get a connection is a 503 in the same way (#92).
 
-A replay is the first answer byte for byte, so a replayed error carries the first request's
+A replay is the first answer byte for byte (except once the order it shows was redacted, see
+[erasing personal data](#erasing-personal-data)), so a replayed error carries the first request's
 `request_id` in its body; the `X-Request-Id` header is always the current request's. An answer
 that carries a secret shown once (a new webhook endpoint's) is stored sealed, see
 [the signing secret](#the-signing-secret); `PAYFLOW_SECRET_KEYS` must therefore keep a retired

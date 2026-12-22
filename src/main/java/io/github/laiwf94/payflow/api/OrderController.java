@@ -5,6 +5,7 @@ import io.github.laiwf94.payflow.order.CaptureMode;
 import io.github.laiwf94.payflow.order.LineItem;
 import io.github.laiwf94.payflow.order.Order;
 import io.github.laiwf94.payflow.order.OrderPosition;
+import io.github.laiwf94.payflow.order.OrderRedactions;
 import io.github.laiwf94.payflow.order.OrderService;
 import io.github.laiwf94.payflow.order.OrderTransitions;
 import io.github.laiwf94.payflow.order.ShippingAddress;
@@ -36,6 +37,7 @@ import org.springframework.web.bind.annotation.RestController;
 class OrderController {
 
   private final OrderService orders;
+  private final OrderRedactions redactions;
   private final OrderViews views;
   private final RefundService refunds;
   private final TimelineProjection timeline;
@@ -43,11 +45,13 @@ class OrderController {
 
   OrderController(
       OrderService orders,
+      OrderRedactions redactions,
       OrderViews views,
       RefundService refunds,
       TimelineProjection timeline,
       ListCursors cursors) {
     this.orders = orders;
+    this.redactions = redactions;
     this.views = views;
     this.refunds = refunds;
     this.timeline = timeline;
@@ -136,6 +140,18 @@ class OrderController {
   ResponseEntity<OrderResponse> refund(@PathVariable String id, HttpServletRequest http) {
     OrderRefunds r = refunds.refundRemaining(merchant(http), parse(id));
     return ResponseEntity.accepted().body(views.of(r.order(), r.refunds()));
+  }
+
+  /**
+   * Erases the customer's personal data from an order that has ended: its shipping address keeps
+   * only its country, everywhere payflow keeps it. Done at once; asking again answers the same.
+   */
+  @PostMapping("/{id}/redact")
+  OrderResponse redact(@PathVariable String id, HttpServletRequest http) {
+    String merchant = merchant(http);
+    UUID orderId = parse(id);
+    redactions.redact(merchant, orderId);
+    return views.get(merchant, orderId);
   }
 
   /**

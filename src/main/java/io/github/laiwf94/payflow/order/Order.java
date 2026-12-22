@@ -13,7 +13,8 @@ import java.util.UUID;
  * {@code reauthorizationRequested} is set, on a manual-capture order only, when its authorization
  * nears expiry, and {@code reauthorizedAt} once the authorization was extended, at most once.
  * {@code traceparent} is the W3C trace context of the request that created it, or null on an order
- * created before it was recorded.
+ * created before it was recorded. {@code redactedAt} is when its personal data was redacted: from
+ * then on {@code shippingAddress} holds only its country.
  */
 public record Order(
     UUID id,
@@ -44,6 +45,7 @@ public record Order(
     Instant nextAttemptAt,
     String correlationId,
     String traceparent,
+    Instant redactedAt,
     long version,
     Instant createdAt,
     Instant updatedAt) {
@@ -172,6 +174,7 @@ public record Order(
         now,
         correlationId,
         traceparent,
+        null,
         0,
         now,
         now);

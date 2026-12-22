@@ -63,13 +63,16 @@ nothing, so never verify a re-serialized copy):
 - `order.payment_reauthorized` says payflow extended the authorization of a manual-capture
   order that is still waiting for its capture; the order stays `PAYMENT_AUTHORIZED`. From then
   until it is captured or cancelled, its events carry the new `authorization_expires_at`.
+- `order.redacted` says the order's personal data was erased (`POST /v1/orders/{id}/redact`):
+  its shipping address now has only its country. The order stays in its state. No event ever
+  carries an address, so earlier deliveries and the timeline need no change.
 - Refund events (`refund.created`, `refund.succeeded`, `refund.failed`) add a `refund` object
   with its `id`, `amount`, `state`, any `lines`, and `failure_code` when it failed. A refund of
   an order paid several ways can end `PARTIALLY_FAILED`, when some tenders returned their share
   and others refused: its `refund.failed` also carries `refunded`, the amount that went back.
 
 The types are `order.created`, `order.cancel_requested`, `order.capture_requested`,
-`order.payment_reauthorized`, `order.inventory_reserved`,
+`order.payment_reauthorized`, `order.redacted`, `order.inventory_reserved`,
 `order.payment_authorized`, `order.payment_captured`, `order.completed`,
 `order.cancelling_shipment`, `order.reversing_payment`, `order.releasing_inventory`,
 `order.failed`, `order.cancelled`, `order.partially_refunded`, `order.refunded`,

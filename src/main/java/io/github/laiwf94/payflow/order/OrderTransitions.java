@@ -45,6 +45,12 @@ public class OrderTransitions {
    */
   public static final String PAYMENT_REAUTHORIZED = "order.payment_reauthorized";
 
+  /**
+   * The type of the event written when a finished order's personal data was redacted. The order
+   * stays in its state; like every event it carries no address, so it says only that it happened.
+   */
+  public static final String REDACTED = "order.redacted";
+
   private final OrderRepository repo;
   private final OutboxWriter outbox;
   private final OrderHolds holds;
@@ -263,6 +269,18 @@ public class OrderTransitions {
   public Optional<Order> requestCapture(String merchantId, UUID id, Instant now) {
     Optional<Order> after = repo.requestCapture(merchantId, id, now);
     after.ifPresent(o -> outbox.write(CAPTURE_REQUESTED, o, null, now));
+    return after;
+  }
+
+  /**
+   * Redacts the personal data of the merchant's finished order and writes its {@code
+   * order.redacted} event. Empty when the order doesn't exist for this merchant, is still in the
+   * saga, or was redacted before (see {@link OrderRepository#redact}).
+   */
+  @Transactional
+  public Optional<Order> redact(String merchantId, UUID id, Instant now) {
+    Optional<Order> after = repo.redact(merchantId, id, now);
+    after.ifPresent(o -> outbox.write(REDACTED, o, null, now));
     return after;
   }
 

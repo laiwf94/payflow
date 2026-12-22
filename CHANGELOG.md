@@ -25,6 +25,11 @@ notes on GitHub link here.
 
 ### Added
 
+- `POST /v1/orders/{id}/redact` (#31) erases the customer's personal data from an order that has
+  ended: its shipping address keeps only its `country`, on the order and in every stored
+  idempotent answer, in one transaction with a new `order.redacted` event, which webhooks can
+  subscribe to. Orders show `redacted_at`; a live order is `409 order_not_redactable`. Migration
+  V44 adds `orders.redacted_at` with its check `NOT VALID`, and V45 validates it.
 - W3C trace context (#30): every API request is a span, a child of the caller's `traceparent`
   when it sends a valid one. An order keeps the `traceparent` it was created with (V41), and each
   saga or refund pass, each provider call (with a `traceparent` header), each outbox event (sent
