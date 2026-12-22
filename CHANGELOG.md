@@ -367,6 +367,9 @@ notes on GitHub link here.
 
 ### Fixed
 
+- Tomcat 11.0.27 to 11.0.30 for GHSA-hjgg-fgrg-v37h, a critical RewriteValve advisory (#91).
+  payflow configures no RewriteValve, but osv-scanner rightly refuses the version.
+
 - `GET /ops/orders/stuck` defaults `older_than` to `payflow.ops.stuck-after` instead of a fixed
   15 minutes, so a `PayflowOrdersStuck` alert's listing shows the orders it counted when the
   setting is changed (#30).

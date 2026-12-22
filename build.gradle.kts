@@ -46,9 +46,9 @@ dependencies {
         listOf(
             "tools.jackson.core:jackson-core:3.1.7",
             "tools.jackson.core:jackson-databind:3.1.7",
-            "org.apache.tomcat.embed:tomcat-embed-core:11.0.27",
-            "org.apache.tomcat.embed:tomcat-embed-el:11.0.27",
-            "org.apache.tomcat.embed:tomcat-embed-websocket:11.0.27",
+            "org.apache.tomcat.embed:tomcat-embed-core:11.0.30",
+            "org.apache.tomcat.embed:tomcat-embed-el:11.0.30",
+            "org.apache.tomcat.embed:tomcat-embed-websocket:11.0.30",
             "org.postgresql:postgresql:42.7.14",
             "at.yawk.lz4:lz4-java:1.11.4",
             "org.xerial.snappy:snappy-java:1.1.10.9",
