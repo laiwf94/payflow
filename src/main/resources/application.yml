@@ -97,6 +97,12 @@ payflow:
     # (172.18.0.0/16,::1/128); only for a development stack whose merchant server is on a private
     # network. Empty means public addresses only.
     allowed-networks: ${PAYFLOW_WEBHOOK_ALLOWED_NETWORKS:}
+  archive:
+    # Finished orders unchanged for this long move to the archive tables in batches, with their
+    # tenders and refunds, and stay readable through the API; a refund or redaction of one moves
+    # it back first. 0 archives every finished order without a running refund.
+    after: ${PAYFLOW_ARCHIVE_AFTER:30d}
+    enabled: ${PAYFLOW_ARCHIVE_ENABLED:true}
   simulator:
     enabled: ${PAYFLOW_SIMULATOR_ENABLED:true}
     key: ${PAYFLOW_SIMULATOR_KEY:}

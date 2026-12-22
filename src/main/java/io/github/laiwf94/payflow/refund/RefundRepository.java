@@ -217,7 +217,11 @@ public class RefundRepository {
             SELECT a.*, p.position, p.method, p.provider, p.provider_payment_id
             FROM refund_allocations a JOIN payments p ON p.id = a.payment_id
             WHERE a.refund_id IN (:ids)
-            ORDER BY a.refund_id, a.seq
+            UNION ALL
+            SELECT a.*, p.position, p.method, p.provider, p.provider_payment_id
+            FROM refund_allocations_archive a JOIN payments_archive p ON p.id = a.payment_id
+            WHERE a.refund_id IN (:ids)
+            ORDER BY refund_id, seq
             """)
         .param("ids", rows.stream().map(Refund::id).toList())
         .query(
@@ -250,10 +254,15 @@ public class RefundRepository {
         instant(rs, "updated_at"));
   }
 
-  /** An order's refunds, oldest first. */
+  /** An order's refunds, oldest first, whether the order is live or archived. */
   public List<Refund> listForOrder(UUID orderId) {
     return attach(
-        jdbc.sql("SELECT * FROM refunds WHERE order_id = :order ORDER BY created_at, id")
+        jdbc.sql(
+                """
+                SELECT * FROM refunds WHERE order_id = :order
+                UNION ALL SELECT * FROM refunds_archive WHERE order_id = :order
+                ORDER BY created_at, id
+                """)
             .param("order", orderId)
             .query((rs, n) -> map(rs))
             .list());
@@ -263,7 +272,9 @@ public class RefundRepository {
    * The {@link RefundSummary} of each of {@code orderIds}; orders without refunds are left out. Two
    * statements read it, so a caller that needs it to agree with the orders reads both in one
    * snapshot or under the orders' locks. Each order's newest refunds come from the {@code
-   * refunds_order} index, however many it has.
+   * refunds_order} index, however many it has, or from {@code refunds_archive_order} once the order
+   * is archived. An archived order has no refund running, so the pending sum reads live refunds
+   * only.
    */
   public Map<UUID, RefundSummary> summaries(Collection<UUID> orderIds) {
     if (orderIds.isEmpty()) {
@@ -273,12 +284,15 @@ public class RefundRepository {
     List<Refund> read = new ArrayList<>();
     jdbc.sql(
             """
-            SELECT r.* FROM orders o
+            SELECT r.* FROM (
+                SELECT id FROM orders WHERE id IN (:ids)
+                UNION ALL SELECT id FROM orders_archive WHERE id IN (:ids)) o
             CROSS JOIN LATERAL (
-                SELECT * FROM refunds WHERE order_id = o.id
+                SELECT * FROM (
+                    SELECT * FROM refunds WHERE order_id = o.id
+                    UNION ALL SELECT * FROM refunds_archive WHERE order_id = o.id) x
                 ORDER BY created_at DESC, id DESC
                 LIMIT :limit) r
-            WHERE o.id IN (:ids)
             ORDER BY r.order_id, r.created_at DESC, r.id DESC
             """)
         .param("ids", orderIds)

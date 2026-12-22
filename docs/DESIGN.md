@@ -40,7 +40,8 @@ with no minor unit (XAU, XTS, XXX) are refused.
 The other tables are `payments` (one row per tender, below), `refunds` (one row per refund,
 below), `outbox` (events waiting for Kafka),
 `inbox` and `order_timeline` (the consumer's deduplication and its projection), and
-`idempotency_keys`.
+`idempotency_keys`. Finished orders move in time to `orders_archive` and its three twins (see
+[Archiving finished orders](#archiving-finished-orders)).
 
 ### Merchant references
 
@@ -1892,6 +1893,72 @@ through their parent, for each original value. Before the redaction the values a
 `orders` and `idempotency_keys` and nowhere else; afterwards in no table at all, with an endpoint
 whose deliveries never get through so they stay pending, and with six redactions racing a full
 refund of the same order. Switching off the rewrite of stored answers fails all three tests.
+
+## Archiving finished orders
+
+The saga, the claim and every write work on `orders`, `payments`, `refunds` and
+`refund_allocations`, and a finished order never needs them again unless it is refunded or
+redacted. So `OrderArchiver` moves an order out once it has been finished, without a refund
+running, and unchanged for `payflow.archive.after` (30 days; a refund settling or a redaction
+bumps `updated_at`). It moves the order with its tenders, refunds and refund shares to
+`orders_archive`, `payments_archive`, `refunds_archive` and `refund_allocations_archive`, and
+the live tables stay the size of recent business however long payflow runs.
+
+The archive tables (V46) are made `LIKE` their live twins, with the same columns in the same
+order, defaults and CHECK constraints, so a row one table accepted the other accepts too.
+`ArchiveSchemaTest` holds every later migration to that. Each has its own keys, unique
+constraints and foreign keys among the four, and only the indexes reads need. Two extra checks
+refuse a live order or a running refund, and a trigger refuses any update: archived rows are moved
+in and out, never changed in place.
+
+A batch is one transaction of four steps:
+
+1. Lock up to 500 due orders, oldest change first, `FOR UPDATE SKIP LOCKED`. The partial index
+   `orders_finished_updated` (V47) holds finished orders by `updated_at`, so the pick reads only
+   the batch. A refund or redaction holding an order's lock is left alone, and two instances take
+   different orders. The lock keeps new refunds out too, because a refund's foreign key needs a
+   share lock on its order.
+2. Check the locked orders again in a fresh snapshot, keeping only those still finished,
+   unchanged and without a running refund. The first statement's snapshot can predate a refund
+   that committed just before the lock was taken.
+3. Copy the orders, tenders, refunds and shares in one statement (data-modifying CTEs; the
+   foreign keys are checked at its end).
+4. Delete them from the live tables in another.
+
+`archiveBatch` moves one batch and `round` repeats until a batch comes back short, at most
+`batches-per-round` (100) times a minute. `payflow_archive_orders_total` counts what moved.
+
+**Reading through.** Every lookup an API answer is built from reads both tables in one
+statement: an order by id, for a merchant or by reference, its tenders, its refunds and their
+shares, and each order's newest refunds for the summary. One statement has one snapshot, and a
+move is one transaction, so a statement finds an order in exactly one table even while it is
+being moved. The listing runs its conditions on each table, each a backward range scan of its
+own `(merchant_id, created_at, id)` index that stops after `limit` rows, then keeps the first
+`limit` of the two. A page never reads more than twice its size, and cursors work unchanged
+because an order's key doesn't change when it moves. The saga's own reads (tenders of claimed
+orders) stay on the live tables and pay nothing for the archive.
+
+**Writing an archived order.** A refund or a redaction needs the order in the live tables, where
+the refund triggers, the tender writes and the saga's code all work. `OrderRepository.restore`
+moves it back in the same transaction as the write: it locks the archive row, copies the four
+kinds of row back and deletes them from the archive. Two refunds racing on an archived order queue
+on that lock. The second finds the archive row gone, reads the live order and runs like a refund
+of a live order. Two insert triggers would otherwise rewrite a returning order: one starts its
+`previous_state` over and the other adds a pending tender. The restoring transaction sets
+`payflow.archive` to `restore:<order id>` (transaction-local), and both triggers leave exactly
+that order alone. A refusal still commits the move back, as the idempotency filter commits the
+refusal, and the archiver moves the order out again once it is due. A redaction of an order
+already redacted doesn't move it at all.
+
+**References.** The unique index on `(merchant_id, merchant_reference)` can't see across two
+tables. A create with a reference therefore takes a transaction-scoped advisory lock on a hash of
+the merchant and reference, then inserts only if the archive doesn't hold that reference. The
+check runs in a statement whose snapshot starts after the lock is held. The archiver takes the
+same lock for each order with a reference it moves, with `pg_try_advisory_xact_lock`, and skips
+the order if the lock is busy. So a create either waits for a move in progress and then sees the
+moved order, or keeps the archiver off that order until it commits. Moving an order back needs no
+lock: in every snapshot the order is in one table or the other, and the create's check or the
+unique index sees it there.
 
 ## Idempotency keys
 

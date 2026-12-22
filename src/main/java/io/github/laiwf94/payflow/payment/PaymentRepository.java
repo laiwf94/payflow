@@ -199,6 +199,45 @@ public class PaymentRepository {
     return byOrder;
   }
 
+  /**
+   * The order's tenders by position, live or archived, for showing the order. The saga, which only
+   * works on live orders, reads {@link #forOrder} and skips the archive.
+   */
+  public List<Payment> forOrderAnywhere(UUID orderId) {
+    return jdbc.sql(
+            """
+            SELECT * FROM payments WHERE order_id = :order
+            UNION ALL SELECT * FROM payments_archive WHERE order_id = :order
+            ORDER BY position
+            """)
+        .param("order", orderId)
+        .query((rs, n) -> map(rs))
+        .list();
+  }
+
+  /**
+   * {@link #forOrders} for orders that may be archived: each order's tenders come from whichever
+   * table holds it in this statement's snapshot.
+   */
+  public Map<UUID, List<Payment>> forOrdersAnywhere(Collection<UUID> orderIds) {
+    if (orderIds.isEmpty()) {
+      return Map.of();
+    }
+    Map<UUID, List<Payment>> byOrder = new HashMap<>();
+    jdbc.sql(
+            """
+            SELECT * FROM payments WHERE order_id IN (:orders)
+            UNION ALL SELECT * FROM payments_archive WHERE order_id IN (:orders)
+            ORDER BY order_id, position
+            """)
+        .param("orders", orderIds)
+        .query((rs, n) -> map(rs))
+        .list()
+        .forEach(p -> byOrder.computeIfAbsent(p.orderId(), k -> new ArrayList<>()).add(p));
+    byOrder.replaceAll((k, v) -> List.copyOf(v));
+    return byOrder;
+  }
+
   private static Payment map(ResultSet rs) throws SQLException {
     return new Payment(
         rs.getObject("id", UUID.class),

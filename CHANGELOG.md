@@ -25,6 +25,12 @@ notes on GitHub link here.
 
 ### Added
 
+- Archiving finished orders (#31): an order finished and unchanged for `payflow.archive.after`
+  (30 days) moves, with its tenders, refunds and refund shares, to the archive tables of V46
+  (same columns and CHECK constraints as the live tables) in batches of 500. Every read goes
+  through to the archive, so the API answers as before; a refund or redaction of an archived
+  order moves it back first. A `merchant_reference` stays taken while its order is archived.
+  V47 builds the partial index `orders_finished_updated` the archiver reads.
 - `POST /v1/orders/{id}/redact` (#31) erases the customer's personal data from an order that has
   ended: its shipping address keeps only its `country`, on the order and in every stored
   idempotent answer, in one transaction with a new `order.redacted` event, which webhooks can

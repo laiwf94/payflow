@@ -64,18 +64,35 @@ public class OrderRepository {
    * same transaction so a retry with the same key replays it. A concurrent insert of the same
    * reference waits for the first transaction and then conflicts, or inserts if that one rolled
    * back.
+   *
+   * <p>An archived order keeps its reference too, and the unique index can't see across tables. So
+   * an order with a reference first takes the reference's advisory lock (see {@link
+   * #referenceLockKey}), which the archiver also takes, without waiting, for each order with a
+   * reference that it moves; then the insert, a statement whose snapshot starts after the lock is
+   * held, checks the archive. A move in progress makes the insert wait for it and then see the
+   * moved order; a move back (a refund of an archived order) needs no lock, because its order is in
+   * one table or the other in every snapshot.
    */
   public boolean insert(Order o) {
+    if (o.merchantReference() != null) {
+      jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+          .param("key", referenceLockKey(o.merchantId(), o.merchantReference()))
+          .query((rs, n) -> 1)
+          .single();
+    }
     return jdbc.sql(
                 """
                 INSERT INTO orders (id, merchant_id, merchant_reference, state, amount_minor,
                     currency, items, shipping_address, payment_method, capture_mode,
                     step_started_at, next_attempt_at, correlation_id, traceparent, created_at,
                     updated_at)
-                VALUES (:id, :merchant, :reference, :state, :amount, :currency,
+                SELECT :id, :merchant, :reference, :state, :amount, :currency,
                     CAST(:items AS jsonb), CAST(:address AS jsonb), :method, :captureMode,
                     :stepStartedAt, :nextAttemptAt, :correlationId, :traceparent, :createdAt,
-                    :updatedAt)
+                    :updatedAt
+                WHERE CAST(:reference AS text) IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM orders_archive
+                    WHERE merchant_id = :merchant AND merchant_reference = :reference)
                 ON CONFLICT (merchant_id, merchant_reference) DO NOTHING
                 """)
             .param("id", o.id())
@@ -98,8 +115,16 @@ public class OrderRepository {
         == 1;
   }
 
+  /**
+   * The order, live or archived. Like every lookup here it reads both tables in one statement, so
+   * one snapshot finds an order that the archiver is moving exactly once.
+   */
   public Optional<Order> findById(UUID id) {
-    return jdbc.sql("SELECT * FROM orders WHERE id = :id")
+    return jdbc.sql(
+            """
+            SELECT * FROM orders WHERE id = :id
+            UNION ALL SELECT * FROM orders_archive WHERE id = :id
+            """)
         .param("id", id)
         .query((rs, n) -> map(rs))
         .optional();
@@ -107,7 +132,11 @@ public class OrderRepository {
 
   /** Looks an order up for a merchant. Another merchant's order is indistinguishable from none. */
   public Optional<Order> findForMerchant(String merchantId, UUID id) {
-    return jdbc.sql("SELECT * FROM orders WHERE id = :id AND merchant_id = :merchant")
+    return jdbc.sql(
+            """
+            SELECT * FROM orders WHERE id = :id AND merchant_id = :merchant
+            UNION ALL SELECT * FROM orders_archive WHERE id = :id AND merchant_id = :merchant
+            """)
         .param("id", id)
         .param("merchant", merchantId)
         .query((rs, n) -> map(rs))
@@ -117,11 +146,78 @@ public class OrderRepository {
   /** The merchant's order with this {@code merchant_reference}, if there is one. */
   public Optional<Order> findByReference(String merchantId, String reference) {
     return jdbc.sql(
-            "SELECT * FROM orders WHERE merchant_id = :merchant AND merchant_reference = :reference")
+            """
+            SELECT * FROM orders WHERE merchant_id = :merchant AND merchant_reference = :reference
+            UNION ALL SELECT * FROM orders_archive
+            WHERE merchant_id = :merchant AND merchant_reference = :reference
+            """)
         .param("merchant", merchantId)
         .param("reference", reference)
         .query((rs, n) -> map(rs))
         .optional();
+  }
+
+  /**
+   * The text whose 64-bit hash is the advisory lock on a merchant's reference while an order takes
+   * it or the archiver moves the order holding it. A collision between two references only makes
+   * one wait for the other.
+   */
+  static String referenceLockKey(String merchantId, String reference) {
+    return "order-reference:" + merchantId + ":" + reference;
+  }
+
+  /**
+   * Moves the merchant's archived order back into the live tables with its tenders, refunds and
+   * refund shares, for a write that needs it there (see {@link #lockForRefund} and {@link
+   * #redact}); with {@code unlessRedacted}, only an order not yet redacted. False when there is no
+   * such archived order, which includes one another transaction has just moved back: the archive
+   * row is locked first, so two moves of one order queue, and the second finds it gone and the
+   * order live. Rows come back exactly as they were, and the database's insert triggers leave them
+   * so for this order only (see {@code V46__archive.sql}). The archiver may move the order out
+   * again once it has been finished and unchanged for long enough.
+   */
+  public boolean restore(String merchantId, UUID id, boolean unlessRedacted) {
+    boolean found =
+        jdbc.sql(
+                """
+                SELECT set_config('payflow.archive', 'restore:' || id, true)
+                FROM orders_archive
+                WHERE id = :id AND merchant_id = :merchant
+                  AND (NOT :unlessRedacted OR redacted_at IS NULL)
+                FOR UPDATE
+                """)
+            .param("id", id)
+            .param("merchant", merchantId)
+            .param("unlessRedacted", unlessRedacted)
+            .query(String.class)
+            .optional()
+            .isPresent();
+    if (!found) {
+      return false;
+    }
+    jdbc.sql(
+            """
+            WITH o AS (INSERT INTO orders SELECT * FROM orders_archive WHERE id = :id),
+                 p AS (INSERT INTO payments SELECT * FROM payments_archive WHERE order_id = :id),
+                 r AS (INSERT INTO refunds SELECT * FROM refunds_archive WHERE order_id = :id)
+            INSERT INTO refund_allocations
+            SELECT a.* FROM refund_allocations_archive a
+            JOIN refunds_archive r ON r.id = a.refund_id
+            WHERE r.order_id = :id
+            """)
+        .param("id", id)
+        .update();
+    jdbc.sql(
+            """
+            WITH a AS (DELETE FROM refund_allocations_archive a USING refunds_archive r
+                       WHERE r.id = a.refund_id AND r.order_id = :id),
+                 r AS (DELETE FROM refunds_archive WHERE order_id = :id),
+                 p AS (DELETE FROM payments_archive WHERE order_id = :id)
+            DELETE FROM orders_archive WHERE id = :id
+            """)
+        .param("id", id)
+        .update();
+    return true;
   }
 
   /**
@@ -132,12 +228,18 @@ public class OrderRepository {
    * index condition on {@code (merchant_id, created_at, id)}, so a deep page costs the same as the
    * first, and an order inserted or changed while a client pages can't shift the ones after it.
    * Every order that matched when paging began and still matches is returned exactly once.
+   *
+   * <p>Archived orders are listed with live ones: the same conditions run on both tables, each an
+   * index range scan on its own {@code (merchant_id, created_at, id)} that stops after {@code
+   * limit} rows, and the page is the first {@code limit} of the two (see {@link #listQuery}). An
+   * order is in one table or the other in each statement's snapshot, and its key never changes, so
+   * moving it between pages can't make it repeat or go missing.
    */
   public List<Order> list(String merchantId, OrderFilter filter, OrderPosition after, int limit) {
     if (limit < 1) {
       throw new IllegalArgumentException("limit must be positive: " + limit);
     }
-    StringBuilder sql = new StringBuilder("SELECT * FROM orders WHERE merchant_id = :merchant");
+    StringBuilder sql = new StringBuilder(" WHERE merchant_id = :merchant");
     Map<String, Object> params = new HashMap<>();
     params.put("merchant", merchantId);
     if (!filter.states().isEmpty()) {
@@ -165,9 +267,25 @@ public class OrderRepository {
       params.put("afterCreated", ts(after.createdAt()));
       params.put("afterId", after.id());
     }
-    sql.append(" ORDER BY created_at DESC, id DESC LIMIT :limit");
     params.put("limit", limit);
-    return jdbc.sql(sql.toString()).params(params).query((rs, n) -> map(rs)).list();
+    return jdbc.sql(listQuery(sql.toString())).params(params).query((rs, n) -> map(rs)).list();
+  }
+
+  /**
+   * The listing's statement for the conditions in {@code where}, on both tables. Each table gives
+   * its own first {@code limit} rows from a backward scan of its index, so neither is read past the
+   * page whatever plan the planner picks, and at most twice the page is merged.
+   */
+  static String listQuery(String where) {
+    String order = " ORDER BY created_at DESC, id DESC LIMIT :limit";
+    return "(SELECT * FROM orders"
+        + where
+        + order
+        + ") UNION ALL (SELECT * FROM orders_archive"
+        + where
+        + order
+        + ")"
+        + order;
   }
 
   /**
@@ -460,9 +578,20 @@ public class OrderRepository {
   /**
    * Locks the merchant's order against other refunds for the rest of the transaction and returns
    * it. The lock is the one the refunds trigger takes ({@code FOR NO KEY UPDATE}), so a refund
-   * sized from what this transaction then reads can't race another one.
+   * sized from what this transaction then reads can't race another one. An archived order is moved
+   * back first (see {@link #restore}), so its refund runs on live rows like any other.
    */
   public Optional<Order> lockForRefund(String merchantId, UUID id) {
+    Optional<Order> live = lockLive(merchantId, id);
+    if (live.isPresent()) {
+      return live;
+    }
+    // Moved back here, or by a transaction this one queued behind: live now either way.
+    restore(merchantId, id, false);
+    return lockLive(merchantId, id);
+  }
+
+  private Optional<Order> lockLive(String merchantId, UUID id) {
     return jdbc.sql(
             "SELECT * FROM orders WHERE id = :id AND merchant_id = :merchant FOR NO KEY UPDATE")
         .param("id", id)
@@ -521,9 +650,20 @@ public class OrderRepository {
    * country, and {@code redacted_at} records when. The order gets a new version, the sequence
    * number of its {@code order.redacted} event. A finished order is never leased and no step reads
    * its address again, so this needs no lease. Empty, writing nothing, when the order doesn't exist
-   * for this merchant, is still in the saga, or was redacted before.
+   * for this merchant, is still in the saga, or was redacted before. An archived order not yet
+   * redacted is moved back first (see {@link #restore}), so the redaction is one write to the live
+   * row, and the archive never holds the address once this commits.
    */
   public Optional<Order> redact(String merchantId, UUID id, Instant now) {
+    Optional<Order> live = redactLive(merchantId, id, now);
+    if (live.isPresent()) {
+      return live;
+    }
+    restore(merchantId, id, true);
+    return redactLive(merchantId, id, now);
+  }
+
+  private Optional<Order> redactLive(String merchantId, UUID id, Instant now) {
     return jdbc.sql(
             """
             UPDATE orders SET

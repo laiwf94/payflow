@@ -51,11 +51,14 @@ public class OrderViews {
     Order o = orders.get(merchantId, id);
     return OrderResponse.of(
         o,
-        payments.forOrder(id),
+        payments.forOrderAnywhere(id),
         refunds.summaries(List.of(id)).getOrDefault(id, RefundSummary.NONE));
   }
 
-  /** An order a write just returned, which has no refunds to show. */
+  /**
+   * An order a write just returned, which has no refunds to show. A write works on live rows (an
+   * archived order is moved back before it is written), so its tenders are live too.
+   */
   @Transactional(readOnly = true)
   public OrderResponse of(Order o) {
     return OrderResponse.of(o, payments.forOrder(o.id()));
@@ -73,7 +76,7 @@ public class OrderViews {
     OrderPage page = orders.list(merchantId, filter, after, limit);
     List<UUID> ids = page.orders().stream().map(Order::id).toList();
     Map<UUID, RefundSummary> summaries = refunds.summaries(ids);
-    Map<UUID, List<Payment>> tenders = payments.forOrders(ids);
+    Map<UUID, List<Payment>> tenders = payments.forOrdersAnywhere(ids);
     return new Page(
         page.orders().stream()
             .map(

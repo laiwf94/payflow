@@ -121,6 +121,63 @@ class OrderRepositoryTest {
         .doesNotContain("Sort");
   }
 
+  /**
+   * With archived orders, a page reads each table with an index range scan, newest first, that
+   * stops after the page: neither table is sorted, and neither is read past {@code limit} rows.
+   */
+  @Test
+  void aPageReadsBothTablesAsOneMergedIndexScan() {
+    for (int i = 0; i < 50; i++) {
+      repo.insert(Orders.pending("acme", now.plusSeconds(i)));
+    }
+    jdbc.sql(
+            """
+            INSERT INTO orders_archive (id, merchant_id, state, previous_state, amount_minor,
+                currency, items, shipping_address, payment_method, step_started_at,
+                correlation_id, created_at, updated_at, captured_minor)
+            SELECT gen_random_uuid(), 'acme', 'COMPLETED', 'PAYMENT_CAPTURED', 100, 'EUR', '[]',
+                '{"country": "NL"}', 'pm_card_ok', now(), 'c',
+                CAST(:start AS timestamptz) + g * interval '1 second', now(), 100
+            FROM generate_series(0, 49) g
+            """)
+        .param("start", OrderRepository.ts(now.minusSeconds(25)))
+        .update();
+    jdbc.sql("ANALYZE orders").update();
+    jdbc.sql("ANALYZE orders_archive").update();
+    String plan =
+        transactions.execute(
+            tx -> {
+              jdbc.sql("SET LOCAL enable_seqscan = off").update();
+              jdbc.sql("SET LOCAL enable_bitmapscan = off").update();
+              return String.join(
+                  "\n",
+                  jdbc.sql(
+                          "EXPLAIN "
+                              + OrderRepository.listQuery(
+                                  " WHERE merchant_id = :merchant"
+                                      + " AND (created_at, id) < (:afterCreated, :afterId)"))
+                      .param("merchant", "acme")
+                      .param("afterCreated", OrderRepository.ts(now.plusSeconds(25)))
+                      .param("afterId", UUID.randomUUID())
+                      .param("limit", 21)
+                      .query(String.class)
+                      .list());
+            });
+    assertThat(plan)
+        .containsPattern(
+            "Limit .*\\n +-> +Index Scan Backward using orders_merchant_created_id on orders ")
+        .containsPattern(
+            "Limit .*\\n +-> +Index Scan Backward using orders_archive_merchant_created_id");
+    assertThat(plan.lines().filter(l -> l.matches(".*Index Cond: .*ROW\\(created_at, id\\) <.*")))
+        .hasSize(2);
+
+    List<Order> page = repo.list("acme", OrderFilter.ALL, null, 100);
+    assertThat(page).hasSize(100);
+    assertThat(page)
+        .extracting(Order::createdAt)
+        .isSortedAccordingTo(java.util.Comparator.reverseOrder());
+  }
+
   @Test
   void claimsOnlyDueAndUnleasedOrders() {
     Order due = Orders.pending("acme", now);
