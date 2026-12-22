@@ -334,7 +334,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 All of it runs against real Postgres and Redpanda through Testcontainers.
 
 ```console
-$ ./gradlew check          # format, Error Prone, 998 tests, 90% line coverage floor (currently 95%)
+$ ./gradlew check          # format, Error Prone, 1004 tests, 90% line coverage floor (currently 95%)
 $ ./bench/run.sh           # end-to-end benchmark: 5 runs per rate, median and spread
 $ ./bench/compare.py A B   # diff two benchmark results, flagging what is beyond the noise
 $ ./bench/timers.sh        # 10,000 timers due in one second, three instances

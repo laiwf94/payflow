@@ -18,13 +18,21 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.SQLException;
+import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTransientConnectionException;
 import java.util.Base64;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingResponseWrapper;
@@ -212,19 +220,34 @@ public final class IdempotencyFilter extends OncePerRequestFilter {
             committed[0] = true;
           });
     } catch (ChainFailure e) {
-      store.release(merchant, key, claim.token());
+      releaseQuietly(merchant, key, claim.token());
       Throwable cause = e.getCause();
       if (cause instanceof IOException io) {
         throw io;
       }
       throw (ServletException) cause;
     } catch (RuntimeException e) {
-      store.release(merchant, key, claim.token());
-      throw e;
+      releaseQuietly(merchant, key, claim.token());
+      if (!databaseUnreachable(e)) {
+        throw e;
+      }
+      // The transaction couldn't start (the pool timed out), or couldn't finish because the
+      // connection went. Either nothing committed, or the request's work and its stored answer
+      // committed together; a retry with the same key runs it again or replays it.
+      log.warn(
+          "database unreachable while running {} {}: {}",
+          req.getMethod(),
+          req.getRequestURI(),
+          e.getMessage());
+      wrapped.reset();
+      res.setHeader(RequestIds.HEADER, RequestIds.of(req));
+      ApiErrors.write(
+          req, res, json, ApiError.UNAVAILABLE, "temporarily unavailable; retry with the same key");
+      return;
     }
     if (!committed[0]) {
       if (wrapped.getStatus() >= 500) {
-        store.release(merchant, key, claim.token());
+        releaseQuietly(merchant, key, claim.token());
       } else {
         res.setHeader(RequestIds.HEADER, RequestIds.of(req));
         ApiErrors.write(
@@ -237,6 +260,43 @@ public final class IdempotencyFilter extends OncePerRequestFilter {
       }
     }
     wrapped.copyBodyToResponse();
+  }
+
+  /**
+   * Forgets the claim after a request that left nothing behind. If the database can't be reached to
+   * do that either, the claim's lock runs out on its own and a retry takes the key over then; until
+   * it does, the retry is told the key is in use, which a client retries too.
+   */
+  private void releaseQuietly(String merchant, String key, java.util.UUID token) {
+    try {
+      store.release(merchant, key, token);
+    } catch (DataAccessException e) {
+      log.warn(
+          "can't release an idempotency key's claim, its lock will run out: {}", e.getMessage());
+    }
+  }
+
+  /**
+   * Whether {@code e} says the database couldn't be reached, rather than that the request went
+   * wrong: no connection in time, a connection that broke, or a failure Spring classifies as a
+   * resource failure, anywhere in its causes. SQL state class 08 is a connection exception.
+   */
+  static boolean databaseUnreachable(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof CannotCreateTransactionException
+          || t instanceof DataAccessResourceFailureException
+          || t instanceof TransientDataAccessResourceException
+          || t instanceof RecoverableDataAccessException
+          || t instanceof SQLTransientConnectionException
+          || t instanceof SQLNonTransientConnectionException
+          || t instanceof SQLRecoverableException
+          || (t instanceof SQLException sql
+              && sql.getSQLState() != null
+              && sql.getSQLState().startsWith("08"))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

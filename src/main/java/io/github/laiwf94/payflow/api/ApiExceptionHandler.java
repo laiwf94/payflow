@@ -11,13 +11,13 @@ import java.util.Map;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.RecoverableDataAccessException;
 import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -147,15 +147,18 @@ class ApiExceptionHandler {
 
   /**
    * The database can't be reached: refused, the pool timed out, or the connection dropped. Nothing
-   * was committed (a POST's transaction rolls back on any 5xx), so the client should retry.
+   * was committed (a POST's transaction rolls back on any 5xx), so the client should retry. A
+   * transaction that can't start because no connection came in time is the same failure, met by a
+   * {@code @Transactional} read before any statement.
    */
   @ExceptionHandler({
     DataAccessResourceFailureException.class,
     TransientDataAccessResourceException.class,
-    RecoverableDataAccessException.class
+    RecoverableDataAccessException.class,
+    CannotCreateTransactionException.class
   })
   ResponseEntity<Map<String, Object>> databaseUnreachable(
-      DataAccessException e, HttpServletRequest req) {
+      RuntimeException e, HttpServletRequest req) {
     log.warn(
         "database unreachable on {} {}: {}", req.getMethod(), req.getRequestURI(), e.getMessage());
     return error(ApiError.UNAVAILABLE, "temporarily unavailable; retry", req);

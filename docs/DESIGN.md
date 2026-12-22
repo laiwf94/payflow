@@ -1873,6 +1873,14 @@ differs from Stripe, which replays 500s, and is safe here because the rollback g
 happened. A claim whose request died holds a lock for 60 s, after which another request with the
 same key takes it over; its work had rolled back with it, so starting over is safe.
 
+The database can also go away after the key is claimed: the request's transaction gets no
+connection in time, or its commit loses the connection. The answer is then `503 unavailable`,
+"retry with the same key", never the request's own answer. Either nothing committed, and the retry
+runs the request, or the work and its stored answer committed together, and the retry replays it.
+Releasing the claim needs the database too; if that fails, the claim's lock runs out after 60 s
+and until then a retry is told `409 idempotency_key_in_use`, which a client retries as well. A
+read whose transaction can't get a connection is a 503 in the same way (#92).
+
 A replay is the first answer byte for byte, so a replayed error carries the first request's
 `request_id` in its body; the `X-Request-Id` header is always the current request's. An answer
 that carries a secret shown once (a new webhook endpoint's) is stored sealed, see

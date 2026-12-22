@@ -370,6 +370,12 @@ notes on GitHub link here.
 - Tomcat 11.0.27 to 11.0.30 for GHSA-hjgg-fgrg-v37h, a critical RewriteValve advisory (#91).
   payflow configures no RewriteValve, but osv-scanner rightly refuses the version.
 
+- During a database outage, a request whose transaction couldn't get a connection in time
+  answered `500 internal`, unlogged, instead of `503 unavailable` (#92). The idempotency filter
+  now answers 503 ("retry with the same key") when the database goes away after it claimed the
+  key, including a commit that lost its connection, and a read that can't open its transaction
+  is a 503 too.
+
 - `GET /ops/orders/stuck` defaults `older_than` to `payflow.ops.stuck-after` instead of a fixed
   15 minutes, so a `PayflowOrdersStuck` alert's listing shows the orders it counted when the
   setting is changed (#30).
