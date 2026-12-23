@@ -13,15 +13,18 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.ObjectMapper;
 
-/** Requires {@code Authorization: Bearer <key>} on {@code /v1/*} and records the merchant. */
+/**
+ * Requires {@code Authorization: Bearer <key>} on {@code /v1/*}, checked against the live keys in
+ * the database ({@link MerchantKeys}), and records the merchant.
+ */
 public final class ApiKeyFilter extends OncePerRequestFilter {
 
   public static final String MERCHANT_ATTRIBUTE = ApiKeyFilter.class.getName() + ".merchant";
 
-  private final ApiKeys keys;
+  private final MerchantKeys keys;
   private final ObjectMapper json;
 
-  public ApiKeyFilter(ApiKeys keys, ObjectMapper json) {
+  public ApiKeyFilter(MerchantKeys keys, ObjectMapper json) {
     this.keys = keys;
     this.json = json;
   }

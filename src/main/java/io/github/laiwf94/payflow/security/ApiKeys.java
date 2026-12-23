@@ -12,7 +12,10 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
- * Merchant API keys, stored only as SHA-256 hashes.
+ * API keys given in configuration, stored only as SHA-256 hashes: operator keys ({@code
+ * PAYFLOW_OPERATOR_KEYS}), and merchant keys in {@code PAYFLOW_API_KEYS}, which are imported once
+ * into the {@code api_keys} table ({@link ApiKeyStore}) and checked from there ({@link
+ * MerchantKeys}).
  *
  * <p>SHA-256 rather than a password hash such as bcrypt: keys are 32 random bytes, so there is
  * nothing to brute-force, and a slow hash on every request would cost CPU for no gain. A presented
@@ -87,9 +90,14 @@ public final class ApiKeys {
     return entry.length() <= 4 ? "'" + entry + "'" : "'" + entry.substring(0, 4) + "...'";
   }
 
+  /** Whether a presented key is worth hashing at all: not empty and not over 256 characters. */
+  static boolean plausible(String presented) {
+    return presented != null && !presented.isEmpty() && presented.length() <= MAX_KEY_LENGTH;
+  }
+
   /** The merchant (or other owner) the key belongs to, if any. */
   public Optional<String> authenticate(String presented) {
-    if (presented == null || presented.isEmpty() || presented.length() > MAX_KEY_LENGTH) {
+    if (!plausible(presented)) {
       return Optional.empty();
     }
     byte[] h = sha256(presented);
@@ -100,6 +108,16 @@ public final class ApiKeys {
       }
     }
     return Optional.ofNullable(match);
+  }
+
+  /** Each owner and key hash, in the order given, for the one-time import into the database. */
+  public void forEach(java.util.function.BiConsumer<String, byte[]> action) {
+    entries.forEach(e -> action.accept(e.merchant, e.hash.clone()));
+  }
+
+  /** Whether {@code merchant} is a well-formed merchant (or other owner) id. */
+  public static boolean validOwner(String merchant) {
+    return merchant != null && MERCHANT.matcher(merchant).matches();
   }
 
   /** The merchants that have a key. */
@@ -120,7 +138,8 @@ public final class ApiKeys {
     return "pf_" + Base64.getUrlEncoder().withoutPadding().encodeToString(b);
   }
 
-  private static byte[] sha256(String s) {
+  /** The SHA-256 of a presented key, the form keys are stored and compared in. */
+  static byte[] sha256(String s) {
     try {
       return MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
     } catch (NoSuchAlgorithmException e) {

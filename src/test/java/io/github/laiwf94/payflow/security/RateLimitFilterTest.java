@@ -204,23 +204,23 @@ class RateLimitFilterTest {
                 "globex", new RateLimitProperties.Merchant(5.0, null),
                 "tight", new RateLimitProperties.Merchant(null, 1)));
     assertThat(props.defaults()).isEqualTo(new RateLimiter.Limit(200, 400));
-    assertThat(props.overrides(keys))
+    assertThat(props.overrides(keys.merchants()))
         .isEqualTo(
             Map.of(
                 "globex", new RateLimiter.Limit(5, 400),
                 "tight", new RateLimiter.Limit(200, 1)));
-    assertThat(new RateLimitProperties(true, 1, 1, null).overrides(keys)).isEmpty();
+    assertThat(new RateLimitProperties(true, 1, 1, null).overrides(keys.merchants())).isEmpty();
 
     RateLimitProperties stranger =
         new RateLimitProperties(
             true, 200, 400, Map.of("initech", new RateLimitProperties.Merchant(1.0, 1)));
-    assertThatThrownBy(() -> stranger.overrides(keys))
+    assertThatThrownBy(() -> stranger.overrides(keys.merchants()))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("payflow.rate-limit.merchants.initech names a merchant with no API key");
     RateLimitProperties zero =
         new RateLimitProperties(
             true, 200, 400, Map.of("acme", new RateLimitProperties.Merchant(0.0, null)));
-    assertThatThrownBy(() -> zero.overrides(keys)).hasMessageContaining("rate");
+    assertThatThrownBy(() -> zero.overrides(keys.merchants())).hasMessageContaining("rate");
     assertThatThrownBy(() -> new RateLimitProperties(true, 200, 0, null).defaults())
         .hasMessageContaining("burst");
   }

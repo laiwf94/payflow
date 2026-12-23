@@ -1,6 +1,7 @@
 package io.github.laiwf94.payflow.security;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
@@ -37,15 +38,15 @@ public record RateLimitProperties(
   }
 
   /**
-   * Each merchant's own limit, checked against the merchants that have API keys.
+   * Each merchant's own limit, checked against the merchants that have (or had) an API key.
    *
    * @throws IllegalArgumentException for a merchant without a key, or a rate or burst out of range
    */
-  public Map<String, RateLimiter.Limit> overrides(ApiKeys keys) {
+  public Map<String, RateLimiter.Limit> overrides(Set<String> keyed) {
     Map<String, RateLimiter.Limit> out = new TreeMap<>();
     merchants.forEach(
         (id, m) -> {
-          if (!keys.merchants().contains(id)) {
+          if (!keyed.contains(id)) {
             throw new IllegalArgumentException(
                 "payflow.rate-limit.merchants." + id + " names a merchant with no API key");
           }

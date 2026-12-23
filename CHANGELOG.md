@@ -25,6 +25,18 @@ notes on GitHub link here.
 
 ### Added
 
+- Merchant API keys in the database (#31): the `api_keys` table (V51) holds each key as its
+  SHA-256, with merchant, label, prefix, who created and revoked it and `last_used_at`; rows are
+  never deleted. `PAYFLOW_API_KEYS` is imported on each start for keys not stored yet, so a
+  revoked key stays revoked and the variable can be dropped once imported. Operators create keys
+  (`POST :8081/ops/api-keys`, the key shown once), list them and revoke them
+  (`POST :8081/ops/api-keys/{id}/revoke`, `404 api_key_not_found` for an unknown id). Each
+  instance checks keys in constant time against an in-memory copy reloaded every
+  `PAYFLOW_API_KEY_CACHE_TTL` (5 s) off the request path, keeps the last copy if the database is
+  unreachable (`payflow_apikeys_refresh_failures_total`), and writes `last_used_at` at most once
+  a minute per key (`PAYFLOW_API_KEY_LAST_USED_EVERY`). Starting with no merchant key at all now
+  needs `PAYFLOW_OPERATOR_KEYS`; a rate-limit override may name a merchant whose keys were all
+  revoked.
 - Shipping addresses encrypted at rest (#31): `security.FieldCipher` stores a field as
   `sealed:v1:<key id>:<nonce>:<ciphertext>`, AES-256-GCM under `PAYFLOW_SECRET_KEYS` with a random
   nonce per value and the field, merchant and order bound in. A new order keeps its whole address

@@ -5,7 +5,9 @@ import io.github.laiwf94.payflow.ops.OperatorActionLog;
 import io.github.laiwf94.payflow.ops.OperatorActions;
 import io.github.laiwf94.payflow.ops.OpsProperties;
 import io.github.laiwf94.payflow.order.OrderRepository;
+import io.github.laiwf94.payflow.security.ApiKeyStore;
 import io.github.laiwf94.payflow.security.ApiKeys;
+import io.github.laiwf94.payflow.security.MerchantKeys;
 import java.time.Clock;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
@@ -59,5 +61,11 @@ public class OpsContextConfiguration {
       Clock clock,
       OpsProperties props) {
     return new OpsController(actions, audit, orders, json, clock, props.stuckAfter());
+  }
+
+  @Bean
+  OpsApiKeyController opsApiKeyController(
+      ApiKeyStore store, MerchantKeys keys, ObjectMapper json, Clock clock) {
+    return new OpsApiKeyController(store, keys, json, clock);
   }
 }

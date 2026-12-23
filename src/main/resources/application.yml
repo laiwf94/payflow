@@ -59,7 +59,16 @@ spring:
 server:
   port: ${PAYFLOW_PORT:8080}
 payflow:
+  # Merchant API keys as merchant:sha256hex pairs ('payflow keygen <merchant>' makes one). Each is
+  # imported into the api_keys table on start unless its hash is there already, revoked or not;
+  # from then on the table owns it, and operators create and revoke keys with /ops/api-keys.
   api-keys: ${PAYFLOW_API_KEYS:}
+  api-key-cache:
+    # How often each instance reloads the live keys: the longest a key created or revoked on
+    # another instance takes to count here.
+    ttl: ${PAYFLOW_API_KEY_CACHE_TTL:5s}
+    # The least time between two writes of one key's last_used_at.
+    last-used-every: ${PAYFLOW_API_KEY_LAST_USED_EVERY:1m}
   # Keys for the operator API on the management port (/ops/*), as operator:sha256hex pairs like
   # PAYFLOW_API_KEYS ('payflow keygen <operator>' makes one). Unset switches the operator API off.
   operator-keys: ${PAYFLOW_OPERATOR_KEYS:}

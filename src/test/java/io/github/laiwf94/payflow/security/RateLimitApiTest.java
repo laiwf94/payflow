@@ -39,8 +39,9 @@ class RateLimitApiTest {
   static class ManualClock {
     @Bean
     @Primary
-    RateLimiter manualRateLimiter(RateLimitProperties props, ApiKeys keys) {
-      return new RateLimiter(props.defaults(), props.overrides(keys), NOW::get);
+    RateLimiter manualRateLimiter(
+        RateLimitProperties props, ApiKeyStore store, MerchantKeys loaded) {
+      return new RateLimiter(props.defaults(), props.overrides(store.merchants()), NOW::get);
     }
   }
 

@@ -20,6 +20,9 @@ public enum OpsError {
   /** No order has that id. */
   ORDER_NOT_FOUND(404),
 
+  /** No API key has that id. */
+  API_KEY_NOT_FOUND(404),
+
   /** No operation at that path and method. */
   NOT_FOUND(404),
 

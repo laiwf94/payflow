@@ -16,7 +16,9 @@ import org.springframework.context.annotation.FilterType;
  * Payment orchestration service: turns an order into inventory, payment and shipping calls.
  *
  * <p>{@code payflow simulator [args]} runs only the fake providers, as their own process. {@code
- * payflow keygen <merchant>} prints a new API key and the {@code PAYFLOW_API_KEYS} entry for it.
+ * payflow keygen <merchant>} prints a new API key and the {@code PAYFLOW_API_KEYS} entry for it,
+ * which is imported into the database on the next start; on a running instance, an operator creates
+ * keys with {@code POST /ops/api-keys} instead.
  */
 @SpringBootConfiguration
 @EnableAutoConfiguration

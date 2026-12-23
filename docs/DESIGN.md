@@ -2196,7 +2196,9 @@ part of `./gradlew check`.
 | API requests per merchant per instance | bursts of 50, refilling at 50 a second; 0.001-1,000,000 a second, bursts of 1-1,000,000 | `payflow.rate-limit.*`, `RateLimiter` |
 | `X-Request-Id` accepted | 1-64 of `A-Z a-z 0-9 . _ -`, else replaced | `RequestIds` |
 | API key length | 256 characters | `ApiKeys` |
-| Merchant id | 1-64 of `a-z 0-9 _ -` | `ApiKeys`, `orders_merchant_format` |
+| Merchant id | 1-64 of `a-z 0-9 _ -` | `ApiKeys`, `orders_merchant_format`, `api_keys_merchant_format` |
+| API key label | 1-100 characters | `ApiKeyStore`, `api_keys_label_length` |
+| API keys listed at once | 500 | `ApiKeyStore.MAX_LISTED` |
 | Refunds of an order | add up to at most the capture, and at most each line's quantity | `refunds_within_order` trigger, `RefundService` |
 | A refund's shares | at most one per tender, adding up to the refund; a tender's shares at most what it captured | `refund_allocations_within_refund` trigger, `AllocationPolicy` |
 | Refund amount / lines per refund / quantity per line | 1-99,999,999 minor units / 1-50 / 1-1,000 | `CreateRefundRequest` |
@@ -2231,12 +2233,58 @@ part of `./gradlew check`.
 ### Authentication
 
 Merchants authenticate with `Authorization: Bearer <key>`. Keys are 32 random
-bytes (`pf_` plus base64url) and configuration holds only their SHA-256, as `merchant:hash`
-pairs, so a leaked config or database dump has no usable keys. SHA-256 instead of a password hash
-such as bcrypt: the keys have 256 bits of entropy, so there is nothing to brute-force, and a slow
-hash on every request would cost CPU for nothing. A presented key is hashed once and compared with
-every configured hash using `MessageDigest.isEqual`, without stopping at a match, so the timing
-reveals neither which merchant matched nor how much of a hash did.
+bytes (`pf_` plus base64url) and payflow holds only their SHA-256, so a leaked config or database
+dump has no usable keys. SHA-256 instead of a password hash such as bcrypt: the keys have 256 bits
+of entropy, so there is nothing to brute-force, and a slow hash on every request would cost CPU
+for nothing.
+
+#### Keys in the database
+
+Merchant keys live in `api_keys` (V51): the merchant, the 32-byte hash (unique), for a key made
+by payflow its first seven characters as a `prefix` to tell keys apart, an optional label, who
+created it and when, who revoked it and when, and `last_used_at`. Rows are never deleted: a
+trigger refuses `DELETE`, un-revoking, and every update but revoking a live key once and moving
+`last_used_at`, so the table is also the record of every key a merchant ever had.
+
+`PAYFLOW_API_KEYS` (`merchant:hash` pairs, as before) seeds the table. Every start inserts each
+pair `ON CONFLICT (key_hash) DO NOTHING` in one transaction, so instances starting together
+import a key once, and a key already there, revoked or not, stays as it is: revoking a key that
+is still in the variable is not undone by the next restart. A hash the table holds for another
+merchant fails the start, since one of the two must be a mistake. The import is what makes the
+move safe during a rolling upgrade: old instances read the variable, new ones the table seeded
+from the same variable, and both accept the same keys. A start with no live key fails unless
+`PAYFLOW_OPERATOR_KEYS` is set, because otherwise nothing could ever authenticate.
+
+Operators create and revoke keys through the operator API (`OpsApiKeyController`, on the
+management port, behind an operator key). A new key is generated on the server and returned once,
+with `Cache-Control: no-store`; only its hash is stored, and neither appears in any later read.
+Operator keys themselves stay in `PAYFLOW_OPERATOR_KEYS`: they open the means to make merchant
+keys, so they are not stored where the API they protect can change them.
+
+#### Checking a key
+
+`MerchantKeys` keeps every live key's id, merchant and hash in memory and reloads them every
+`payflow.api-key-cache.ttl` (5 s) on a thread of its own (`MerchantKeysRefresher`), not on a
+request. A presented key is hashed once and compared with every live hash using
+`MessageDigest.isEqual`, without stopping at a match, so the timing reveals neither which
+merchant matched nor how much of a hash did. An unknown key is answered from memory: random keys
+can't be used to load the database, which is why a miss doesn't fall back to a query. The price
+is that a key created or revoked on another instance counts here only after the next reload; the
+instance that served the operator's request reloads before answering, so the operator's own next
+request sees the change. If a reload fails, the keys loaded last stay in use, the failure is
+counted (`payflow_apikeys_refresh_failures_total`) and logged once per outage: a database outage
+already fails what needs the database, and authentication should not add to it.
+
+A use is noted in memory, as a volatile write at most once a second per key. The reload writes
+`last_used_at` for the keys used since their last write, at most once per
+`payflow.api-key-cache.last-used-every` (a minute) each, in one `UPDATE ... FROM unnest(...)`
+that only moves the time forward, so instances with skewed clocks can't move it back. A busy key
+costs one row update a minute per instance rather than one per request. The last uses are written
+once more on shutdown.
+
+Rotation without failed requests: create the merchant's new key, let the merchant deploy it, then
+revoke the old one. Both keys work in between, and requests made with the old key stop within the
+TTL of the revocation.
 
 ### Rate limits
 
@@ -2273,8 +2321,9 @@ which is what an instance-local bucket does, not to meter a contract. The defaul
 bursts of 50) are sized to the instance: a 4-vCPU instance completes about 190 orders a second, so
 one merchant at its limit takes about a quarter and cannot crowd out the rest. They were 200 and
 400 until the noisy-neighbour benchmark showed one merchant inside that limit saturating the
-instance. An instance that serves a single merchant should raise them to what it can run; `payflow.rate-limit.merchants.<id>` sets a merchant's own, and naming a merchant without
-a key fails at startup. Tests run with the default out of the way and a merchant `tight` at one
+instance. An instance that serves a single merchant should raise them to what it can run; `payflow.rate-limit.merchants.<id>` sets a merchant's own, and naming a merchant that
+has never had a key fails at startup (a revoked key still counts, so revoking doesn't break a
+restart). Tests run with the default out of the way and a merchant `tight` at one
 request per 1,000 s, so `OpenApiContractTest` sees a real 429 on any route, its headers against the
 spec, and that it left no order and no idempotency key.
 
@@ -2324,8 +2373,9 @@ lost. Nothing else needs it: API keys and listing cursors are hashed and signed,
 
 ### Secrets in logs
 
-Keys are never logged; `SimulatorKey`, `ApiKeys`, `ListCursors`, `SecretBox` and `FieldCipher`
-override `toString`.
+Keys are never logged; `SimulatorKey`, `ApiKeys`, `MerchantKeys`, `ApiKeyStore.Created`,
+`ListCursors`, `SecretBox` and `FieldCipher` override `toString`. Creating or revoking a merchant
+key logs the operator, the key's id, prefix and merchant, never the key.
 `ObservabilityTest` runs a full order and checks no API key, provider key or `Bearer` string
 appears in any log line.
 
