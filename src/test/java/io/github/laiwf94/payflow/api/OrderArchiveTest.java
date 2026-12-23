@@ -260,6 +260,14 @@ class OrderArchiveTest {
             "/v1/orders/" + split + "/refunds", "{\"lines\":[{\"sku\":\"sku-1\",\"quantity\":1}]}");
     assertThat(refund.status()).as(refund.body()).isEqualTo(202);
     awaitState(split, "PARTIALLY_REFUNDED");
+    // The timeline is written by a consumer behind the outbox relay, so it can trail the state.
+    await()
+        .atMost(SETTLE)
+        .until(
+            () ->
+                api.get("/v1/orders/" + split + "/events")
+                    .body()
+                    .contains("\"order.partially_refunded\""));
 
     JsonNode splitBefore = api.get("/v1/orders/" + split).json();
     JsonNode declinedBefore = api.get("/v1/orders/" + declined).json();
