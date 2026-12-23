@@ -1,5 +1,6 @@
 package io.github.laiwf94.payflow.support;
 
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 /** Test helpers for resetting state between tests that share one database. */
@@ -13,6 +14,11 @@ public final class Db {
    * the locks in that same order means the two wait for each other rather than deadlock. Partitions
    * are emptied through their parent and not listed, so one that partition maintenance drops
    * meanwhile can't fail the statement.
+   *
+   * <p>A worker that has written one table and then writes another the statement locked first can
+   * still close a cycle with it; Postgres then rolls the {@code TRUNCATE} back as the deadlock's
+   * victim, and it is run again, up to five times, rather than leave the test a database that
+   * wasn't emptied (#94).
    */
   public static void truncateAll(JdbcClient jdbc) {
     String tables =
@@ -28,6 +34,15 @@ public final class Db {
                     """)
                 .query(String.class)
                 .list());
-    jdbc.sql("TRUNCATE " + tables + " CASCADE").update();
+    for (int attempt = 1; ; attempt++) {
+      try {
+        jdbc.sql("TRUNCATE " + tables + " CASCADE").update();
+        return;
+      } catch (PessimisticLockingFailureException e) {
+        if (attempt == 5) {
+          throw e;
+        }
+      }
+    }
   }
 }
