@@ -81,10 +81,14 @@ public final class SecretBox {
   private final SecureRandom random = new SecureRandom();
   private final String sealingId;
   private final Map<String, SecretKeySpec> keys;
+  private final List<String> ids;
+  private final boolean ephemeral;
 
-  private SecretBox(Map<String, SecretKeySpec> keys) {
+  private SecretBox(Map<String, SecretKeySpec> keys, boolean ephemeral) {
     this.sealingId = keys.keySet().iterator().next();
     this.keys = Map.copyOf(keys);
+    this.ids = List.copyOf(keys.keySet());
+    this.ephemeral = ephemeral;
   }
 
   /**
@@ -105,7 +109,7 @@ public final class SecretBox {
       log.warn(
           "PAYFLOW_SECRET_KEYS is not set: stored secrets are sealed with a random key"
               + " and can't be read after a restart or on another instance");
-      return new SecretBox(keys);
+      return new SecretBox(keys, true);
     }
     for (String part : COMMA.split(spec, -1)) {
       String p = part.strip();
@@ -133,7 +137,7 @@ public final class SecretBox {
         throw new IllegalArgumentException("secret key id " + id + " is repeated");
       }
     }
-    return new SecretBox(keys);
+    return new SecretBox(keys, false);
   }
 
   /** A new random key in the form {@link #of} takes: 32 bytes, base64. */
@@ -146,6 +150,19 @@ public final class SecretBox {
   /** The id of the key that seals new values. */
   public String sealingKeyId() {
     return sealingId;
+  }
+
+  /**
+   * Whether the key is this process's own random one ({@code payflow.secret-keys} unset): what it
+   * seals can't be opened after a restart.
+   */
+  public boolean ephemeral() {
+    return ephemeral;
+  }
+
+  /** The ids of every configured key, the sealing key first, then in the order configured. */
+  public List<String> keyIds() {
+    return ids;
   }
 
   /** Seals {@code plaintext} for the purpose and row that {@code context} names. */

@@ -375,7 +375,9 @@ class OrderArchiveTest {
     awaitState(id, "COMPLETED");
     assertThat(archiver.round()).isEqualTo(1);
     String street = "1 Main Street";
-    assertThat(holding(street)).containsExactly("orders_archive");
+    // Archived, the address is held only encrypted: no table has the street in the clear.
+    assertThat(holding(street)).isEmpty();
+    assertThat(sealedAddress(id)).startsWith("sealed:v1:");
 
     Api.Response redacted = api.post("/v1/orders/" + id + "/redact", null);
     assertThat(redacted.status()).as(redacted.body()).isEqualTo(200);
@@ -383,6 +385,7 @@ class OrderArchiveTest {
         .isEqualTo("{\"country\":\"NL\"}");
     assertThat(holding(street)).isEmpty();
     assertThat(holding("ZX9 4QQ")).isEmpty();
+    assertThat(sealedAddress(id)).as("the encrypted copy is dropped too").isNull();
 
     // Archived again, a second redaction answers the same, leaves it archived and writes nothing.
     assertThat(archiver.round()).isEqualTo(1);
@@ -392,6 +395,19 @@ class OrderArchiveTest {
     assertThat(again.json()).isEqualTo(redacted.json());
     assertThat(archived(id)).isTrue();
     assertThat(count("order_timeline") + count("outbox")).isEqualTo(events);
+  }
+
+  /** The order's encrypted address, live or archived; null when it has none. */
+  private String sealedAddress(String id) {
+    return jdbc.sql(
+            """
+            SELECT shipping_address_sealed FROM orders WHERE id = :id
+            UNION ALL SELECT shipping_address_sealed FROM orders_archive WHERE id = :id
+            """)
+        .param("id", UUID.fromString(id))
+        .query((rs, n) -> java.util.Optional.ofNullable(rs.getString(1)))
+        .single()
+        .orElse(null);
   }
 
   /**

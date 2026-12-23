@@ -25,6 +25,18 @@ notes on GitHub link here.
 
 ### Added
 
+- Shipping addresses encrypted at rest (#31): `security.FieldCipher` stores a field as
+  `sealed:v1:<key id>:<nonce>:<ciphertext>`, AES-256-GCM under `PAYFLOW_SECRET_KEYS` with a random
+  nonce per value and the field, merchant and order bound in. A new order keeps its whole address
+  in `orders.shipping_address_sealed` (V48, its check validated by V49) and only the country in
+  `shipping_address`; reads open it, live and archived, and a redaction drops it. A
+  re-encryption job reseals, every minute and in batches of 500, whatever a retired key sealed in
+  orders, archived orders and webhook endpoint secrets, and seals addresses stored before this
+  change; `payflow_reencrypt_values_total`, `payflow_reencrypt_failures_total` and
+  `payflow_reencrypt_pending` report it, and V50's partial indexes keep its lookup to the rows it
+  changes. The archive's update trigger now lets resealing through and nothing else.
+  `PAYFLOW_SEAL_ADDRESSES=false` keeps addresses in the clear during a rolling upgrade from an
+  older version; without `PAYFLOW_SECRET_KEYS` they stay in the clear too.
 - Archiving finished orders (#31): an order finished and unchanged for `payflow.archive.after`
   (30 days) moves, with its tenders, refunds and refund shares, to the archive tables of V46
   (same columns and CHECK constraints as the live tables) in batches of 500. Every read goes

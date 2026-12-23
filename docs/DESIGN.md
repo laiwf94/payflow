@@ -1857,7 +1857,8 @@ connections is not saturation, and a failed refund stops firing once the window 
 
 The only personal data payflow holds is an order's shipping address: a name, two street lines, a
 city and a postal code, beside a country. It is stored in two places. One is the order row, which
-the saga reads when it books the shipment. The other is the stored answer of each request whose
+the saga reads when it books the shipment, encrypted (see
+[encrypting personal data at rest](#encrypting-personal-data-at-rest)). The other is the stored answer of each request whose
 response showed the order, kept for 24 hours for idempotent replays: the create's `201`, and the
 `202` of a cancel, capture or full refund. Events never carry it, so neither do the outbox, the
 Kafka topic, the timeline or webhook deliveries. A create's request body is kept only as its
@@ -1865,8 +1866,8 @@ SHA-256, to tell a retry from a different request.
 
 `POST /v1/orders/{id}/redact` erases it from both, in one transaction:
 
-1. The order row is updated with `shipping_address = {"country": ...}`, `redacted_at` set and a new
-   version. The update is conditional (`redacted_at IS NULL` and a finished state), so two
+1. The order row is updated with `shipping_address = {"country": ...}`, the sealed copy dropped,
+   `redacted_at` set and a new version. The update is conditional (`redacted_at IS NULL` and a finished state), so two
    redactions can't both happen and a refused one writes nothing.
 2. Every stored answer of the merchant's that mentions the order's id is locked and parsed, the
    `shipping_address` of the object whose `id` is the order is replaced with the redacted one,
@@ -1959,6 +1960,69 @@ the order if the lock is busy. So a create either waits for a move in progress a
 moved order, or keeps the archiver off that order until it commits. Moving an order back needs no
 lock: in every snapshot the order is in one table or the other, and the create's check or the
 unique index sees it there.
+
+## Encrypting personal data at rest
+
+An order's shipping address is the one piece of personal data payflow keeps for weeks, so it is
+encrypted on the row. `security.FieldCipher` turns one field into text a column stores,
+`sealed:v1:<key id>:<nonce>:<ciphertext>`, with `SecretBox`'s AES-256-GCM under
+`PAYFLOW_SECRET_KEYS`: a fresh random 96-bit nonce per value, a 128-bit tag, and the field, the
+merchant and the order id bound in as associated data. A sealed address copied into another
+order's row, or into another field, fails to open instead of being read as that order's. Stored
+idempotent answers that carry a webhook secret use the same text form.
+
+`OrderRepository.insert` writes the whole address, sealed, to `shipping_address_sealed` (V48)
+and only `{"country": ...}` to `shipping_address`; every read goes through `map`, which opens
+it, so the API, the saga's shipment step and archived orders see the address as before. The
+database holds the rule: `orders_address_sealed` (V48, validated by V49) refuses a sealed
+address beside anything but the country, or on a redacted order, and a redaction drops the sealed
+copy in the same statement that keeps the country. Webhook signing secrets were already sealed
+in their own columns (key id, nonce, ciphertext) the same way.
+
+Opening costs about 3.7 µs and sealing 3.3 µs per address on the development container (a
+million of each, after warm-up), so a 100-order page adds under half a millisecond. The stored
+value is 193 bytes for a 106-byte address.
+
+**Rotation.** Each value names the key that sealed it. To rotate: deploy `old,new` everywhere so
+every instance can open `new`; then `new,old`, so new values are sealed with `new`;
+`FieldReencryptor` then reseals the rest, and `payflow_reencrypt_pending` reaching 0 (logged
+once) says `old` can go, a day after it stopped sealing, once the stored idempotent answers it
+sealed have expired. No request fails at any step, because every instance opens every value
+throughout. While the second deploy rolls out, an instance still on `old,new` may reseal a few
+values back to `old`; the last instance to switch reseals them forward.
+
+**The re-encryption job.** Once a minute (`PAYFLOW_REENCRYPT_ENABLED`) each instance works three
+stores in batches of 500, one transaction each: live orders, archived orders, and webhook
+endpoints' current and previous secrets. A batch locks rows whose value a retired key sealed
+(any key in the list but the first), `FOR NO KEY UPDATE SKIP LOCKED`, opens each value, seals it
+again under the first key with a fresh nonce, and writes it back without touching the version,
+`updated_at` or anything else: the order itself hasn't changed, so it neither moves in the
+archiver's queue nor gets an event. A leased order, a refund, a redaction or the archiver holding
+a row leaves it for the next pass, and two instances take different rows. Addresses stored before
+encryption (and while `PAYFLOW_SEAL_ADDRESSES` was false) are found the same way and sealed for
+the first time. Archived rows still refuse every update but this one: V48 replaces the
+`orders_archive` trigger with one that lets through a change to these two columns alone. A value
+that doesn't open is logged with its row id, counted in `payflow_reencrypt_failures_total` and
+skipped for the rest of the pass, so one damaged row can't stall the others.
+
+The lookup is cheap when there is nothing to do: V50's partial indexes `orders_address_key` and
+`orders_archive_address_key` hold the key id (`split_part(shipping_address_sealed, ':', 3)`, NULL
+for an unsealed address) of every order not redacted, so a pass after a finished rotation is a
+few empty index probes however many orders there are. `FieldEncryptionTest` checks the plan.
+
+**Rolling upgrades.** A version without this change reads only `shipping_address`, and would
+ship an order sealed by a newer instance to an address with nothing but its country. Upgrading
+from such a version therefore takes two steps: roll out with `PAYFLOW_SEAL_ADDRESSES=false`
+(the new instances read both forms and write the old one), then turn it on; the job then seals
+what was written in the clear.
+
+`FieldEncryptionTest` covers it: no name, street, city or postal code in any column of `orders`
+or `orders_archive`; addresses read back whole, live and archived; a sealed value copied to
+another order doesn't open; the database refuses a sealed address beside a full one; and a
+rotation from `test1` to `test2,test1` reseals two live orders, an order stored in the clear, an
+archived order and an endpoint's two secrets in batches of two, after which a ring of `test2`
+alone reads every order and signs with the same secrets. A value that doesn't open is skipped and
+counted while the rest move, and an archived row accepts resealing and nothing else.
 
 ## Idempotency keys
 
@@ -2247,17 +2311,21 @@ outage.
 
 ### Secrets at rest
 
-What payflow must read back in the clear, webhook signing secrets and the stored answers that
-carry one, is sealed with AES-256-GCM (`SecretBox`) under `PAYFLOW_SECRET_KEYS`, a list of
-`id:base64key` entries of 32 bytes each; see [the signing secret](#the-signing-secret). Every
+What payflow must read back in the clear, webhook signing secrets, the stored answers that
+carry one, and order addresses, is sealed with AES-256-GCM (`SecretBox`, and `FieldCipher` for
+single fields) under `PAYFLOW_SECRET_KEYS`, a list of `id:base64key` entries of 32 bytes each; see
+[the signing secret](#the-signing-secret) and
+[encrypting personal data at rest](#encrypting-personal-data-at-rest), which also covers
+rotating the keys. Every
 instance needs the same list. Unset, each process seals with a random key of its own and logs a
 warning: fine for a single demo instance, but secrets sealed that way can't be opened after a
-restart. Nothing else needs it: API keys and listing cursors are hashed and signed, not sealed.
+restart, so order addresses, which outlive any process, are then stored in the clear rather than
+lost. Nothing else needs it: API keys and listing cursors are hashed and signed, not sealed.
 
 ### Secrets in logs
 
-Keys are never logged; `SimulatorKey`, `ApiKeys`, `ListCursors` and `SecretBox` override
-`toString`.
+Keys are never logged; `SimulatorKey`, `ApiKeys`, `ListCursors`, `SecretBox` and `FieldCipher`
+override `toString`.
 `ObservabilityTest` runs a full order and checks no API key, provider key or `Bearer` string
 appears in any log line.
 

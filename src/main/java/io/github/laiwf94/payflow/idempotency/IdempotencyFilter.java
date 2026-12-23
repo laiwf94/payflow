@@ -4,6 +4,7 @@ import io.github.laiwf94.payflow.api.ApiError;
 import io.github.laiwf94.payflow.api.ApiErrors;
 import io.github.laiwf94.payflow.api.RequestIds;
 import io.github.laiwf94.payflow.security.ApiKeyFilter;
+import io.github.laiwf94.payflow.security.FieldCipher;
 import io.github.laiwf94.payflow.security.SecretBox;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
@@ -22,7 +23,6 @@ import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLRecoverableException;
 import java.sql.SQLTransientConnectionException;
-import java.util.Base64;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,9 +67,6 @@ public final class IdempotencyFilter extends OncePerRequestFilter {
   public static final String REPLAYED_HEADER = "Idempotent-Replayed";
 
   private static final String SEAL_ATTRIBUTE = IdempotencyFilter.class.getName() + ".seal";
-
-  /** How a sealed answer is stored: this prefix, then key id, nonce and ciphertext. */
-  static final String SEALED_PREFIX = "sealed:v1:";
 
   /** Printable ASCII without spaces, at most 255 characters. */
   private static final Pattern KEY = Pattern.compile("[\\x21-\\x7e]{1,255}");
@@ -308,33 +305,15 @@ public final class IdempotencyFilter extends OncePerRequestFilter {
   }
 
   private String seal(String merchant, String key, String body) {
-    SecretBox.Sealed s = box.seal(body, context(merchant, key));
-    Base64.Encoder b64 = Base64.getEncoder();
-    return SEALED_PREFIX
-        + s.keyId()
-        + ":"
-        + b64.encodeToString(s.nonce())
-        + ":"
-        + b64.encodeToString(s.ciphertext());
+    return FieldCipher.encode(box.seal(body, context(merchant, key)));
   }
 
   /** The stored answer as it was sent: opened when it was sealed, as is otherwise. */
   private String open(String merchant, String key, String stored) {
-    if (!stored.startsWith(SEALED_PREFIX)) {
+    if (!FieldCipher.isEncrypted(stored)) {
       return stored;
     }
-    String[] parts = stored.substring(SEALED_PREFIX.length()).split(":", -1);
-    if (parts.length != 3) {
-      throw new SecretBox.CannotOpen("stored answer is not a sealed value");
-    }
-    try {
-      Base64.Decoder b64 = Base64.getDecoder();
-      return box.open(
-          new SecretBox.Sealed(parts[0], b64.decode(parts[1]), b64.decode(parts[2])),
-          context(merchant, key));
-    } catch (IllegalArgumentException e) {
-      throw new SecretBox.CannotOpen("stored answer is not a sealed value");
-    }
+    return box.open(FieldCipher.decode(stored), context(merchant, key));
   }
 
   private static String context(String merchant, String key) {

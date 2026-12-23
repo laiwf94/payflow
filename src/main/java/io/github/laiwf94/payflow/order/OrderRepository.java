@@ -1,6 +1,7 @@
 package io.github.laiwf94.payflow.order;
 
 import io.github.laiwf94.payflow.money.Money;
+import io.github.laiwf94.payflow.security.FieldCipher;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import tools.jackson.core.JacksonException;
@@ -31,11 +33,22 @@ import tools.jackson.databind.ObjectMapper;
  * mirror trigger kept for older binaries must not (see {@code V32__payments_owned.sql}); set inside
  * the statement it costs no round trip, and it holds until the transaction ends. Callers write the
  * tenders with {@code PaymentRepository} in the same transaction.
+ *
+ * <p>The shipping address is encrypted at rest: a new order stores it whole in {@code
+ * shipping_address_sealed}, a {@link FieldCipher} field bound to the order's merchant and id, and
+ * keeps only the country in {@code shipping_address}. Every read of an order goes through {@link
+ * #map}, which opens it. An order stored before encryption, or while {@code
+ * payflow.fields.seal-addresses} is false, has its whole address in {@code shipping_address} until
+ * the re-encryption job seals it; reads take it from there.
  */
 @Repository
 public class OrderRepository {
 
+  private static final org.slf4j.Logger log =
+      org.slf4j.LoggerFactory.getLogger(OrderRepository.class);
+
   private static final TypeReference<List<LineItem>> ITEMS = new TypeReference<>() {};
+  private static final TypeReference<ShippingAddress> ADDRESS = new TypeReference<>() {};
 
   /** The states {@link OrderState#isTerminal()} names, as stored. */
   private static final List<String> FINISHED =
@@ -47,10 +60,48 @@ public class OrderRepository {
 
   private final JdbcClient jdbc;
   private final ObjectMapper json;
+  private final FieldCipher cipher;
+  private final boolean sealAddresses;
 
-  public OrderRepository(JdbcClient jdbc, ObjectMapper json) {
+  /**
+   * @param sealAddresses encrypt the address of each new order. Leave it on, except while instances
+   *     of a version that can't read encrypted addresses still run beside this one: during a
+   *     rolling upgrade from such a version, deploy with it off, then turn it on once every
+   *     instance runs this one. Ignored, with a warning, when {@code PAYFLOW_SECRET_KEYS} is unset:
+   *     an address sealed with a per-process key couldn't be read after a restart.
+   */
+  public OrderRepository(
+      JdbcClient jdbc,
+      ObjectMapper json,
+      FieldCipher cipher,
+      @Value("${payflow.fields.seal-addresses:true}") boolean sealAddresses) {
     this.jdbc = jdbc;
     this.json = json;
+    this.cipher = cipher;
+    this.sealAddresses = sealAddresses && cipher.durable();
+    if (sealAddresses && !cipher.durable()) {
+      log.warn(
+          "PAYFLOW_SECRET_KEYS is not set: shipping addresses are stored in the clear, since an"
+              + " address sealed with a per-process key couldn't be read after a restart");
+    }
+  }
+
+  /**
+   * Whether new orders get their address sealed: {@code payflow.fields.seal-addresses}, and keys
+   * that outlive the process.
+   */
+  public boolean sealsAddresses() {
+    return sealAddresses;
+  }
+
+  /** What an order's sealed address is bound to: the field, the merchant and the order. */
+  public static String addressContext(String merchantId, UUID id) {
+    return "orders.shipping_address\n" + merchantId + "\n" + id;
+  }
+
+  /** The address as stored in the clear beside its sealed copy: only its country. */
+  private String countryOnly(ShippingAddress a) {
+    return write(Map.of("country", a.country()));
   }
 
   /**
@@ -83,13 +134,13 @@ public class OrderRepository {
     return jdbc.sql(
                 """
                 INSERT INTO orders (id, merchant_id, merchant_reference, state, amount_minor,
-                    currency, items, shipping_address, payment_method, capture_mode,
-                    step_started_at, next_attempt_at, correlation_id, traceparent, created_at,
-                    updated_at)
+                    currency, items, shipping_address, shipping_address_sealed, payment_method,
+                    capture_mode, step_started_at, next_attempt_at, correlation_id, traceparent,
+                    created_at, updated_at)
                 SELECT :id, :merchant, :reference, :state, :amount, :currency,
-                    CAST(:items AS jsonb), CAST(:address AS jsonb), :method, :captureMode,
-                    :stepStartedAt, :nextAttemptAt, :correlationId, :traceparent, :createdAt,
-                    :updatedAt
+                    CAST(:items AS jsonb), CAST(:address AS jsonb), :sealed, :method,
+                    :captureMode, :stepStartedAt, :nextAttemptAt, :correlationId, :traceparent,
+                    :createdAt, :updatedAt
                 WHERE CAST(:reference AS text) IS NULL OR NOT EXISTS (
                     SELECT 1 FROM orders_archive
                     WHERE merchant_id = :merchant AND merchant_reference = :reference)
@@ -102,7 +153,15 @@ public class OrderRepository {
             .param("amount", o.amount().minorUnits())
             .param("currency", o.amount().currencyCode())
             .param("items", write(o.items()))
-            .param("address", write(o.shippingAddress()))
+            .param(
+                "address",
+                sealAddresses ? countryOnly(o.shippingAddress()) : write(o.shippingAddress()))
+            .param(
+                "sealed",
+                sealAddresses
+                    ? cipher.encrypt(
+                        write(o.shippingAddress()), addressContext(o.merchantId(), o.id()))
+                    : null)
             .param("method", o.paymentMethod())
             .param("captureMode", o.captureMode().code())
             .param("stepStartedAt", ts(o.stepStartedAt()))
@@ -668,7 +727,7 @@ public class OrderRepository {
             """
             UPDATE orders SET
                 shipping_address = jsonb_build_object('country', shipping_address -> 'country'),
-                redacted_at = :now, version = version + 1, updated_at = :now
+                shipping_address_sealed = NULL, redacted_at = :now, version = version + 1, updated_at = :now
             WHERE id = :id AND merchant_id = :merchant AND redacted_at IS NULL
               AND state IN (:states)
             RETURNING *
@@ -679,6 +738,102 @@ public class OrderRepository {
         .param("states", FINISHED)
         .query((rs, n) -> map(rs))
         .optional();
+  }
+
+  /**
+   * An order's address as the re-encryption job finds it: sealed with a retired key, or (with
+   * {@code sealed} null) still whole in the clear.
+   */
+  public record StoredAddress(UUID id, String merchantId, String clear, String sealed) {
+
+    /** What the sealed value is bound to; see {@link #addressContext}. */
+    public String context() {
+      return addressContext(merchantId, id);
+    }
+  }
+
+  /**
+   * Addresses not redacted that are sealed with one of {@code :keys}, or with {@code :unsealed} not
+   * sealed: conditions on the expression {@code orders_address_key} (V50) indexes.
+   */
+  private static final String STALE_ADDRESS =
+      """
+       WHERE redacted_at IS NULL
+        AND (split_part(shipping_address_sealed, ':', 3) = ANY (CAST(:keys AS text[]))
+             OR (:unsealed AND split_part(shipping_address_sealed, ':', 3) IS NULL))
+      """;
+
+  /** How many addresses {@link #lockStaleAddresses} would find, locked or not, with no skips. */
+  public long countStaleAddresses(boolean archive, List<String> keyIds, boolean unsealed) {
+    return jdbc.sql(
+            "SELECT count(*) FROM " + (archive ? "orders_archive" : "orders") + STALE_ADDRESS)
+        .param("keys", keyIds.toArray(String[]::new))
+        .param("unsealed", unsealed)
+        .query(Long.class)
+        .single();
+  }
+
+  /**
+   * Locks up to {@code limit} orders not redacted, in {@code orders} or with {@code archive} in
+   * {@code orders_archive}, whose address is sealed with one of {@code keyIds} or, with {@code
+   * unsealed}, not sealed at all, skipping orders in {@code skip} and rows another transaction
+   * holds. {@code FOR NO KEY UPDATE SKIP LOCKED}: the saga's writes to a leased order, a refund, a
+   * redaction or the archiver moving the order keep it, and the job takes it on a later pass. The
+   * partial index {@code orders_address_key} (V50) makes this read only the rows it returns.
+   */
+  public List<StoredAddress> lockStaleAddresses(
+      boolean archive,
+      List<String> keyIds,
+      boolean unsealed,
+      java.util.Collection<UUID> skip,
+      int limit) {
+    return jdbc.sql(
+            "SELECT id, merchant_id, shipping_address, shipping_address_sealed FROM "
+                + (archive ? "orders_archive" : "orders")
+                + STALE_ADDRESS
+                + """
+                 AND NOT (id = ANY (CAST(:skip AS uuid[])))
+                LIMIT :limit
+                FOR NO KEY UPDATE SKIP LOCKED
+                """)
+        .param("keys", keyIds.toArray(String[]::new))
+        .param("unsealed", unsealed)
+        .param("skip", skip.toArray(UUID[]::new))
+        .param("limit", limit)
+        .query(
+            (rs, n) ->
+                new StoredAddress(
+                    rs.getObject("id", UUID.class),
+                    rs.getString("merchant_id"),
+                    rs.getString("shipping_address"),
+                    rs.getString("shipping_address_sealed")))
+        .list();
+  }
+
+  /**
+   * Stores freshly sealed addresses for orders {@link #lockStaleAddresses} locked, in one
+   * statement: each gets its sealed value, and {@code shipping_address} keeps only the country.
+   * Nothing else on the row changes, not even its version or {@code updated_at}, since the order
+   * itself hasn't; that is also the one update {@code orders_archive} accepts (V48). Returns how
+   * many rows changed.
+   */
+  public int storeSealedAddresses(boolean archive, Map<UUID, String> sealed) {
+    if (sealed.isEmpty()) {
+      return 0;
+    }
+    return jdbc.sql(
+            "UPDATE "
+                + (archive ? "orders_archive" : "orders")
+                + """
+                 o SET
+                    shipping_address = jsonb_build_object('country', o.shipping_address -> 'country'),
+                    shipping_address_sealed = v.sealed
+                FROM unnest(CAST(:ids AS uuid[]), CAST(:sealed AS text[])) AS v(id, sealed)
+                WHERE o.id = v.id AND o.redacted_at IS NULL
+                """)
+        .param("ids", sealed.keySet().toArray(UUID[]::new))
+        .param("sealed", sealed.values().toArray(String[]::new))
+        .update();
   }
 
   /**
@@ -865,7 +1020,7 @@ public class OrderRepository {
         OrderState.valueOf(rs.getString("state")),
         Money.of(rs.getLong("amount_minor"), rs.getString("currency")),
         read(rs.getString("items"), ITEMS),
-        read(rs.getString("shipping_address"), new TypeReference<ShippingAddress>() {}),
+        address(rs),
         rs.getString("payment_method"),
         CaptureMode.fromCode(rs.getString("capture_mode")),
         rs.getBoolean("cancel_requested"),
@@ -891,6 +1046,18 @@ public class OrderRepository {
         rs.getLong("version"),
         instant(rs, "created_at"),
         instant(rs, "updated_at"));
+  }
+
+  /** The order's address: opened when it is sealed, as stored otherwise. */
+  private ShippingAddress address(ResultSet rs) throws SQLException {
+    String sealed = rs.getString("shipping_address_sealed");
+    String clear =
+        sealed == null
+            ? rs.getString("shipping_address")
+            : cipher.decrypt(
+                sealed,
+                addressContext(rs.getString("merchant_id"), rs.getObject("id", UUID.class)));
+    return read(clear, ADDRESS);
   }
 
   static OffsetDateTime ts(Instant i) {

@@ -222,6 +222,99 @@ public class WebhookEndpointRepository {
   }
 
   /**
+   * An endpoint's sealed secrets as the re-encryption job finds them; {@code previous} is null when
+   * no previous secret is kept.
+   */
+  public record StoredSecrets(
+      UUID id, String merchantId, SecretBox.Sealed current, SecretBox.Sealed previous) {
+
+    /** What both secrets are bound to. */
+    public String context() {
+      return secretContext(merchantId, id);
+    }
+  }
+
+  /**
+   * Locks up to {@code limit} endpoints with a current or previous secret sealed with one of {@code
+   * keyIds}, skipping those in {@code skip} and rows another transaction holds (a rotation, a
+   * delete), which a later pass takes.
+   */
+  public List<StoredSecrets> lockStaleSecrets(
+      List<String> keyIds, java.util.Collection<UUID> skip, int limit) {
+    return jdbc.sql(
+            """
+            SELECT id, merchant_id, secret_key_id, secret_nonce, secret_ciphertext,
+                previous_secret_key_id, previous_secret_nonce, previous_secret_ciphertext
+            FROM webhook_endpoints
+            WHERE (secret_key_id = ANY (CAST(:keys AS text[]))
+                   OR previous_secret_key_id = ANY (CAST(:keys AS text[])))
+              AND NOT (id = ANY (CAST(:skip AS uuid[])))
+            LIMIT :limit
+            FOR NO KEY UPDATE SKIP LOCKED
+            """)
+        .param("keys", keyIds.toArray(String[]::new))
+        .param("skip", skip.toArray(UUID[]::new))
+        .param("limit", limit)
+        .query(
+            (rs, n) ->
+                new StoredSecrets(
+                    rs.getObject("id", UUID.class),
+                    rs.getString("merchant_id"),
+                    sealed(rs, "secret_"),
+                    sealed(rs, "previous_secret_")))
+        .list();
+  }
+
+  /** How many endpoints {@link #lockStaleSecrets} would find, locked or not. */
+  public long countStaleSecrets(List<String> keyIds) {
+    return jdbc.sql(
+            """
+            SELECT count(*) FROM webhook_endpoints
+            WHERE secret_key_id = ANY (CAST(:keys AS text[]))
+               OR previous_secret_key_id = ANY (CAST(:keys AS text[]))
+            """)
+        .param("keys", keyIds.toArray(String[]::new))
+        .query(Long.class)
+        .single();
+  }
+
+  private static SecretBox.Sealed sealed(ResultSet rs, String prefix) throws SQLException {
+    String keyId = rs.getString(prefix + "key_id");
+    return keyId == null
+        ? null
+        : new SecretBox.Sealed(
+            keyId, rs.getBytes(prefix + "nonce"), rs.getBytes(prefix + "ciphertext"));
+  }
+
+  /**
+   * Stores resealed secrets for an endpoint {@link #lockStaleSecrets} locked. {@code previous} is
+   * written only when the row still keeps a previous secret; its expiry, and everything else, stays
+   * as it was.
+   */
+  public void storeSecrets(UUID id, SecretBox.Sealed current, SecretBox.Sealed previous) {
+    jdbc.sql(
+            """
+            UPDATE webhook_endpoints SET
+                secret_key_id = :keyId, secret_nonce = :nonce, secret_ciphertext = :ciphertext,
+                previous_secret_key_id = CASE WHEN previous_secret_key_id IS NOT NULL
+                    THEN CAST(:previousKeyId AS text) END,
+                previous_secret_nonce = CASE WHEN previous_secret_key_id IS NOT NULL
+                    THEN CAST(:previousNonce AS bytea) END,
+                previous_secret_ciphertext = CASE WHEN previous_secret_key_id IS NOT NULL
+                    THEN CAST(:previousCiphertext AS bytea) END
+            WHERE id = :id AND deleted_at IS NULL
+            """)
+        .param("id", id)
+        .param("keyId", current.keyId())
+        .param("nonce", current.nonce())
+        .param("ciphertext", current.ciphertext())
+        .param("previousKeyId", previous == null ? null : previous.keyId())
+        .param("previousNonce", previous == null ? null : previous.nonce())
+        .param("previousCiphertext", previous == null ? null : previous.ciphertext())
+        .update();
+  }
+
+  /**
    * Wipes previous secrets that have expired, and any left on a deleted endpoint. Returns how many
    * endpoints it wiped.
    */

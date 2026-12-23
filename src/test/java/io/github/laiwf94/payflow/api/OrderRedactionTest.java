@@ -189,14 +189,19 @@ class OrderRedactionTest {
         .until(() -> eventTypes(id).contains("order.partially_refunded@PARTIALLY_REFUNDED"));
     await().atMost(SETTLE).until(() -> deliveries(id, "order.partially_refunded") == 1);
 
-    // The scan finds the address where payflow keeps it, and only there: the order and the stored
-    // answer to its create. Events, the timeline and webhook deliveries never carried it.
+    // The scan finds the address where payflow keeps it in the clear, and only there: the stored
+    // answer to its create. The order row holds it encrypted, and events, the timeline and
+    // webhook deliveries never carried it.
     List<String> before = tablesHolding(personal(address));
     assertThat(before)
         .containsExactlyInAnyOrderElementsOf(
-            personal(address).stream()
-                .flatMap(v -> java.util.stream.Stream.of("idempotency_keys:" + v, "orders:" + v))
-                .toList());
+            personal(address).stream().map(v -> "idempotency_keys:" + v).toList());
+    assertThat(
+            jdbc.sql("SELECT shipping_address_sealed FROM orders WHERE id = :id")
+                .param("id", UUID.fromString(id))
+                .query(String.class)
+                .single())
+        .startsWith("sealed:v1:");
 
     Api.Response redacted =
         api.post("/v1/orders/" + id + "/redact", null, "Idempotency-Key", key());
@@ -287,12 +292,12 @@ class OrderRedactionTest {
     assertThat(intact.at("/shipping_address/name").asString()).isEqualTo(address.get("name"));
 
     // The database refuses a redaction of a live order, and a redacted order that kept its street,
-    // whoever writes them.
+    // in the clear or encrypted, whoever writes them.
     assertThatThrownBy(
             () ->
                 jdbc.sql(
                         "UPDATE orders SET redacted_at = now(), shipping_address = '{\"country\":"
-                            + "\"GB\"}' WHERE id = :id")
+                            + "\"GB\"}', shipping_address_sealed = NULL WHERE id = :id")
                     .param("id", UUID.fromString(id))
                     .update())
         .hasMessageContaining("orders_redacted_finished");
@@ -305,6 +310,18 @@ class OrderRedactionTest {
                 jdbc.sql("UPDATE orders SET redacted_at = now() WHERE id = :id")
                     .param("id", UUID.fromString(id))
                     .update())
+        .as("the street is still in the encrypted copy")
+        .hasMessageContaining("orders_address_sealed");
+    assertThatThrownBy(
+            () ->
+                jdbc.sql(
+                        "UPDATE orders SET redacted_at = now(), shipping_address_sealed = NULL,"
+                            + " shipping_address = shipping_address || CAST(:street AS jsonb)"
+                            + " WHERE id = :id")
+                    .param("id", UUID.fromString(id))
+                    .param("street", "{\"line1\": \"1 Main Street\"}")
+                    .update())
+        .as("the street is in the clear")
         .hasMessageContaining("orders_redacted_finished");
 
     Api.Response redacted = api.post("/v1/orders/" + id + "/redact", null);

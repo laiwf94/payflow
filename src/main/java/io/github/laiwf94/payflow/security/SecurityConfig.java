@@ -34,6 +34,12 @@ public class SecurityConfig {
     return SecretBox.of(keys);
   }
 
+  /** Encrypts single fields, such as an order's address, with the same keys. */
+  @Bean
+  FieldCipher fieldCipher(SecretBox box) {
+    return new FieldCipher(box);
+  }
+
   @Bean
   FilterRegistrationBean<ApiKeyFilter> apiKeyFilter(ApiKeys keys, ObjectMapper json) {
     FilterRegistrationBean<ApiKeyFilter> reg =

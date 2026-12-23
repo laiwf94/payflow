@@ -103,6 +103,16 @@ payflow:
     # it back first. 0 archives every finished order without a running refund.
     after: ${PAYFLOW_ARCHIVE_AFTER:30d}
     enabled: ${PAYFLOW_ARCHIVE_ENABLED:true}
+  fields:
+    # Encrypt each new order's shipping address with PAYFLOW_SECRET_KEYS; only the country stays
+    # in the clear. Turn it off only while instances of a version that can't read encrypted
+    # addresses still run beside this one (a rolling upgrade), then on again.
+    seal-addresses: ${PAYFLOW_SEAL_ADDRESSES:true}
+  reencrypt:
+    # Once a minute, seal again under the first key whatever a later key in PAYFLOW_SECRET_KEYS
+    # sealed (order addresses, webhook secrets), and seal addresses stored before encryption.
+    # payflow_reencrypt_pending reaching 0 says a retired key can be dropped.
+    enabled: ${PAYFLOW_REENCRYPT_ENABLED:true}
   simulator:
     enabled: ${PAYFLOW_SIMULATOR_ENABLED:true}
     key: ${PAYFLOW_SIMULATOR_KEY:}
