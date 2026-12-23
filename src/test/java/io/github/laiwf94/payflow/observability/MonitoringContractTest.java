@@ -105,7 +105,18 @@ class MonitoringContractTest {
             () ->
                 "completed"
                     .equalsIgnoreCase(api.get("/v1/orders/" + id).json().path("state").asString()));
-    String body = new Api(managementPort, null).get("/actuator/prometheus").body();
+    // The GC pause meter is registered with this context's first collection, which a context
+    // started moments ago may not have seen yet; a running instance has one within seconds (#95).
+    System.gc();
+    String[] scrape = new String[1];
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .until(
+            () -> {
+              scrape[0] = new Api(managementPort, null).get("/actuator/prometheus").body();
+              return scrape[0].contains("\njvm_gc_pause_seconds_count{");
+            });
+    String body = scrape[0];
     for (String line : body.lines().toList()) {
       if (line.isBlank() || line.startsWith("#")) {
         continue;
