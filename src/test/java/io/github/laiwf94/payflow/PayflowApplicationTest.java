@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.laiwf94.payflow.security.ApiKeys;
 import io.github.laiwf94.payflow.security.MerchantKeys;
 import io.github.laiwf94.payflow.support.Containers;
+import io.github.laiwf94.payflow.support.LogScan;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -97,6 +98,18 @@ class PayflowApplicationTest {
     assertThat(out).contains("PAYFLOW_API_KEYS entry: acme:" + ApiKeys.hash(key));
     assertThatThrownBy(() -> PayflowApplication.keygen("Not Valid"))
         .isInstanceOf(IllegalArgumentException.class);
-    PayflowApplication.main(new String[] {"keygen", "acme"});
+    // Printing the new key once is the command's job, so the log scan finds it on standard
+    // output: that one line, and nothing else, is expected here.
+    try (var printed = LogScan.expecting("pf_")) {
+      PayflowApplication.main(new String[] {"keygen", "acme"});
+      System.out.flush();
+      assertThat(printed.seen())
+          .singleElement()
+          .satisfies(
+              l -> {
+                assertThat(l.what()).isEqualTo("an API key");
+                assertThat(l.line()).isEqualTo("key:  <an API key>");
+              });
+    }
   }
 }

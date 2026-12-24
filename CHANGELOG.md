@@ -25,6 +25,10 @@ notes on GitHub link here.
 
 ### Added
 
+- Log scan (#31): the whole test suite fails if any log line, from the test JVM or a payflow
+  process a test starts, holds a personal value from an order's address or key material (a
+  configured or generated API key, webhook secret, sealing key or sealed value). Findings are
+  reported masked, with the test that was running, in `build/log-scan/`.
 - Key rotation tests (#31): `KeyRotationTest` runs a field-key rotation with two instances on
   overlapping rings writing, reading, touching, archiving and redacting orders while both
   instances' re-encryption jobs run at once, and checks that no read or signature fails, nothing

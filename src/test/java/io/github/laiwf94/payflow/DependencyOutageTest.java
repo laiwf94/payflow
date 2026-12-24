@@ -12,6 +12,7 @@ import io.github.laiwf94.payflow.sim.PaymentProviderSimulator;
 import io.github.laiwf94.payflow.sim.ShippingSimulator;
 import io.github.laiwf94.payflow.sim.SimulatorApplication;
 import io.github.laiwf94.payflow.support.Api;
+import io.github.laiwf94.payflow.support.LogScan;
 import io.github.laiwf94.payflow.support.TestKeys;
 import java.io.File;
 import java.io.IOException;
@@ -77,6 +78,11 @@ import org.testcontainers.utility.DockerImageName;
 class DependencyOutageTest {
 
   private static final String SIM_KEY = "outage-test-simulator-key-0123";
+
+  static {
+    LogScan.secret(SIM_KEY);
+  }
+
   private static final Duration OUTAGE = Duration.ofSeconds(30);
   private static final Duration ORDER_EVERY = Duration.ofMillis(40);
   private static final long AMOUNT = 2500;

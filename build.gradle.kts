@@ -69,7 +69,8 @@ dependencies {
     testImplementation("org.testcontainers:testcontainers-postgresql")
     testImplementation("org.testcontainers:testcontainers-redpanda")
     testImplementation("net.jqwik:jqwik:1.10.2")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    // LogScanListener is a launcher TestExecutionListener.
+    testImplementation("org.junit.platform:junit-platform-launcher")
 }
 
 springBoot {
@@ -113,6 +114,25 @@ tasks.test {
     inputs.file("docker-compose.yml")
     inputs.file(".github/workflows/ci.yml")
     maxHeapSize = "1g"
+    // LogScanListener reads every log line the suite writes and reports any personal value or key
+    // material it finds there, one report per test JVM; a leak, or no report at all, fails the task.
+    val logScan = layout.buildDirectory.dir("log-scan")
+    outputs.dir(logScan)
+    doFirst { logScan.get().asFile.deleteRecursively() }
+    doLast {
+        val reports = logScan.get().asFile.listFiles { f -> f.name.endsWith(".txt") }.orEmpty()
+        if (reports.isEmpty()) {
+            throw GradleException("the log scan wrote no report: is LogScanListener registered?")
+        }
+        val leaky = reports.filter { r -> r.readLines().none { it == "leaks: 0" } }
+        if (leaky.isNotEmpty()) {
+            throw GradleException(
+                "the log scan found personal values or key material in the logs:\n" +
+                    leaky.joinToString("\n") { it.readText() },
+            )
+        }
+        reports.forEach { r -> logger.lifecycle("log scan: " + r.readLines().take(6).joinToString(", ")) }
+    }
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

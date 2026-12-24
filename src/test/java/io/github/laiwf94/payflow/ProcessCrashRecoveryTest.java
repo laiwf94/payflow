@@ -11,6 +11,7 @@ import io.github.laiwf94.payflow.sim.ShippingSimulator;
 import io.github.laiwf94.payflow.sim.SimulatorApplication;
 import io.github.laiwf94.payflow.support.Api;
 import io.github.laiwf94.payflow.support.Containers;
+import io.github.laiwf94.payflow.support.LogScan;
 import io.github.laiwf94.payflow.support.TestKeys;
 import java.io.File;
 import java.io.IOException;
@@ -46,6 +47,10 @@ import org.springframework.context.ConfigurableApplicationContext;
 class ProcessCrashRecoveryTest {
 
   private static final String SIM_KEY = "crash-test-simulator-key-0123";
+
+  static {
+    LogScan.secret(SIM_KEY);
+  }
 
   private ConfigurableApplicationContext simulators;
   private Process app;

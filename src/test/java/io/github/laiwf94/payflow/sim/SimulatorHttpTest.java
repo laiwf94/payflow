@@ -3,6 +3,7 @@ package io.github.laiwf94.payflow.sim;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.laiwf94.payflow.support.LogScan;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -25,6 +26,10 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 class SimulatorHttpTest {
 
   static final String KEY = "test-simulator-key-0123456789";
+
+  static {
+    LogScan.secret(KEY);
+  }
 
   @LocalServerPort int port;
   @Autowired PaymentProviderSimulator payments;

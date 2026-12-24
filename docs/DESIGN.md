@@ -1895,6 +1895,33 @@ through their parent, for each original value. Before the redaction the values a
 whose deliveries never get through so they stay pending, and with six redactions racing a full
 refund of the same order. Switching off the rewrite of stored answers fails all three tests.
 
+**Logs.** A redaction can't reach a line already written to a log, so the rule for logs is
+stronger: no personal value and no key material is ever logged. The whole test suite checks it.
+`LogScanListener`, a JUnit Platform listener that every engine's tests run under, tees the test
+JVM's standard output and error from the first test to the last (Logback's console appender
+writes there, structured or plain) and, at the end, reads every `build/*.log` written meanwhile,
+where the tests that start payflow as a child process send its output. Each line goes through
+`LogScan`, which looks for two kinds of needle:
+
+- Values: every personal field (name, street lines, city, postal code) of each shipping address
+  the tests' HTTP client posts, and of the addresses tests build directly, and the key material
+  the suite configures: merchant and operator API keys, the sealing key and the simulator keys.
+  Each is matched as written and JSON-escaped, all at once in one pass over the line
+  (Aho-Corasick). Values under six characters, such as a five-digit postal code, are left out
+  because they turn up by chance.
+- Shapes: payflow's own key formats, which catch keys made while the suite runs that no test
+  registered: a generated API key (`pf_` and 43 base64url characters), a webhook signing secret
+  (`whsec_`), a 32-byte sealing key (43 base64 characters and `=`) and a sealed value
+  (`sealed:v1:<key>:<nonce>:<ciphertext>`).
+
+Each finding is recorded with the test that was running and the line, with the value masked. The
+listener writes `build/log-scan/<pid>.txt`. The Gradle test task fails if a report lists a
+finding, and also if no report was written, so the check can't be switched off by accident.
+`LogScanTest` is the negative control: a value logged for real through SLF4J, and one printed to
+standard error, are found in the running suite's own output, with the test that logged them.
+What the scan doesn't see: lines logged after the last test, when cached Spring contexts close
+at JVM exit, and the logs of the database and Kafka containers.
+
 ## Archiving finished orders
 
 The saga, the claim and every write work on `orders`, `payments`, `refunds` and

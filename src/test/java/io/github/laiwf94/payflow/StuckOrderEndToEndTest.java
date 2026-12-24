@@ -13,6 +13,7 @@ import io.github.laiwf94.payflow.sim.InventorySimulator;
 import io.github.laiwf94.payflow.sim.PaymentProviderSimulator;
 import io.github.laiwf94.payflow.sim.SimulatorApplication;
 import io.github.laiwf94.payflow.support.Api;
+import io.github.laiwf94.payflow.support.LogScan;
 import io.github.laiwf94.payflow.support.TestKeys;
 import java.io.File;
 import java.io.IOException;
@@ -80,6 +81,11 @@ import tools.jackson.databind.ObjectMapper;
 class StuckOrderEndToEndTest {
 
   private static final String SIM_KEY = "stuck-e2e-simulator-key-012345";
+
+  static {
+    LogScan.secret(SIM_KEY);
+  }
+
   private static final String PROMETHEUS_IMAGE =
       "prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996";
   private static final Path RULES = Path.of("monitoring/prometheus/alerts.yml");

@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.UUID;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -62,6 +63,7 @@ public final class Api {
     }
     if (body != null) {
       b.header("Content-Type", "application/json");
+      registerPersonalValues(body);
     }
     if (method.equals("POST")) {
       // Every POST needs a key; tests that care about keys pass their own.
@@ -82,6 +84,21 @@ public final class Api {
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IllegalStateException(e);
+    }
+  }
+
+  /**
+   * Every personal value a request sends is one no log line may hold (see {@link LogScan}). A body
+   * that isn't JSON is a test of the API's answer to that, and carries nothing to register.
+   */
+  private static void registerPersonalValues(String body) {
+    if (!body.contains("shipping_address")) {
+      return;
+    }
+    try {
+      LogScan.personal(JSON.readTree(body));
+    } catch (JacksonException e) {
+      // Not JSON: the test sends it to see it refused.
     }
   }
 
