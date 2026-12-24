@@ -2024,6 +2024,25 @@ archived order and an endpoint's two secrets in batches of two, after which a ri
 alone reads every order and signs with the same secrets. A value that doesn't open is skipped and
 counted while the rest move, and an archived row accepts resealing and nothing else.
 
+`KeyRotationTest` runs a rotation the way it fails. Two instances on overlapping rings
+(`test1,test2` and `test2,test1`) read every value the other wrote, while a ring of `test1`
+alone can't read what `test2` sealed: the reason the first deploy comes first. Then, mid-run,
+both instances write, read and touch orders while the archiver moves finished ones and
+redactions empty them, and both instances' jobs run at once, each resealing toward its own key,
+so values ping-pong between the keys until the first instance is redeployed. No read or
+signature fails, every redaction holds, a touched order's version moves by its touches alone,
+and one pass after that leaves nothing under `test1`. A value sealed by a key that isn't
+configured, one with a flipped ciphertext bit, one relabelled with the other configured key's id
+and a tampered webhook secret each fail to open, with messages that name a key id but carry no
+key, ciphertext or address. The job reseals around them, counts the tampered ones it tries
+(values under a key it doesn't know are not its to touch, and the pending count leaves them
+out), and once the missing key is configured again as a retired key, that value reads and moves
+on. Nothing ever opens the tampered ones. A negative control that lets the job bump an order's
+version fails the test. `WebhookDispatcherTest` covers the same two failures at send time: a
+secret that doesn't open sends nothing, records why on the attempt without counting against
+the endpoint, and waits; an instance whose ring has the key sends it, signed with the original
+secret, and the tampered one never goes out.
+
 ## Idempotency keys
 
 Every POST under `/v1` needs an `Idempotency-Key`. The rules are Stripe's: the same key and the
@@ -2285,6 +2304,13 @@ once more on shutdown.
 Rotation without failed requests: create the merchant's new key, let the merchant deploy it, then
 revoke the old one. Both keys work in between, and requests made with the old key stop within the
 TTL of the revocation.
+
+`MerchantKeysTest` holds that under load: four threads check both keys on two instances, one
+where the key is made and revoked (which reloads at once, as the operator API does) and one
+refreshing on its own every 10 ms. No check with the new key fails once an instance has loaded
+it, the old key never fails before it is revoked, it stops on the revoking instance as soon as the
+revocation returns and on the other within one reload, and an instance that has refused it never
+accepts it again. A negative control that keeps revoked keys across a reload fails it.
 
 ### Rate limits
 

@@ -25,6 +25,14 @@ notes on GitHub link here.
 
 ### Added
 
+- Key rotation tests (#31): `KeyRotationTest` runs a field-key rotation with two instances on
+  overlapping rings writing, reading, touching, archiving and redacting orders while both
+  instances' re-encryption jobs run at once, and checks that no read or signature fails, nothing
+  is lost and the old key is left with nothing to open; values under an unconfigured key,
+  tampered ciphertext, a relabelled key id and a tampered webhook secret fail closed without
+  leaking key or data, and a restored key brings its values back. `WebhookDispatcherTest` covers a
+  secret that doesn't open at send time, and `MerchantKeysTest` revokes an API key mid-load across
+  two instances.
 - Merchant API keys in the database (#31): the `api_keys` table (V51) holds each key as its
   SHA-256, with merchant, label, prefix, who created and revoked it and `last_used_at`; rows are
   never deleted. `PAYFLOW_API_KEYS` is imported on each start for keys not stored yet, so a

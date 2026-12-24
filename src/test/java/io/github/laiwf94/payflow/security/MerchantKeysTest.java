@@ -7,12 +7,20 @@ import io.github.laiwf94.payflow.support.MutableClock;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -305,5 +313,135 @@ class MerchantKeysTest {
                     .param("m", m)
                     .update())
         .hasMessageContaining("api_keys_hash_length");
+  }
+
+  /**
+   * Rotating a merchant's key under load, across two instances: the new key is created through one
+   * (which reloads at once, as the operator API does) and the old one revoked there once the other
+   * has refreshed. No request with the new key fails once an instance has loaded it; the old key
+   * stops on the revoking instance as soon as the revocation returns, and on the other within one
+   * refresh; and once an instance has refused the old key it never accepts it again.
+   */
+  @Test
+  void revokingAKeyMidLoadStopsItWithinOneRefreshAndNeverFailsTheNewOne() throws Exception {
+    String m = merchant();
+    ApiKeyStore.Created old = store.create(m, "old", "ops", clock.instant());
+    MerchantKeys here = keys(store);
+    MerchantKeys there = keys(store);
+
+    AtomicLong generation = new AtomicLong();
+    AtomicBoolean stop = new AtomicBoolean();
+    AtomicBoolean newHere = new AtomicBoolean();
+    AtomicBoolean oldGoneHere = new AtomicBoolean();
+    AtomicLong newThereFrom = new AtomicLong(Long.MAX_VALUE);
+    AtomicLong oldGoneThereFrom = new AtomicLong(Long.MAX_VALUE);
+    AtomicReference<String> fresh = new AtomicReference<>();
+    List<String> violations = new CopyOnWriteArrayList<>();
+    AtomicInteger checks = new AtomicInteger();
+    AtomicBoolean revoking = new AtomicBoolean();
+
+    ExecutorService pool = Executors.newFixedThreadPool(5);
+    List<Future<?>> work = new ArrayList<>();
+    // The other instance's refresher: a generation counts each reload that finished.
+    work.add(
+        pool.submit(
+            () -> {
+              while (!stop.get()) {
+                if (there.refresh()) {
+                  generation.incrementAndGet();
+                }
+                Thread.sleep(10);
+              }
+              return null;
+            }));
+    for (int t = 0; t < 4; t++) {
+      work.add(
+          pool.submit(
+              () -> {
+                boolean refusedHere = false;
+                boolean refusedThere = false;
+                while (!stop.get()) {
+                  for (boolean onHere : new boolean[] {true, false}) {
+                    MerchantKeys k = onHere ? here : there;
+                    // What has happened before the check starts decides what it must answer.
+                    long gen = generation.get();
+                    boolean mustKnowNew = onHere ? newHere.get() : gen >= newThereFrom.get();
+                    boolean mustRefuseOld =
+                        onHere ? oldGoneHere.get() : gen >= oldGoneThereFrom.get();
+                    String n = fresh.get();
+                    if (n != null) {
+                      Optional<String> got = k.authenticate(n);
+                      if (mustKnowNew && !got.equals(Optional.of(m))) {
+                        violations.add((onHere ? "here" : "there") + ": new key refused");
+                      }
+                    }
+                    boolean accepted = k.authenticate(old.key()).isPresent();
+                    if (accepted && mustRefuseOld) {
+                      violations.add((onHere ? "here" : "there") + ": revoked key accepted");
+                    }
+                    if (accepted && (onHere ? refusedHere : refusedThere)) {
+                      violations.add((onHere ? "here" : "there") + ": accepted after refusing");
+                    }
+                    if (!accepted && !revoking.get()) {
+                      violations.add((onHere ? "here" : "there") + ": live key refused");
+                    }
+                    if (!accepted && onHere) {
+                      refusedHere = true;
+                    } else if (!accepted) {
+                      refusedThere = true;
+                    }
+                    checks.incrementAndGet();
+                  }
+                }
+                return null;
+              }));
+    }
+    try {
+      Thread.sleep(100);
+      ApiKeyStore.Created created = store.create(m, "new", "ops", clock.instant());
+      fresh.set(created.key());
+      assertThat(here.reload()).isTrue();
+      newHere.set(true);
+      // A reload that finishes two generations on started after the key existed.
+      newThereFrom.set(generation.get() + 2);
+      awaitGeneration(generation, newThereFrom.get());
+      Thread.sleep(100);
+
+      revoking.set(true);
+      store.revoke(old.stored().id(), "ops", clock.instant());
+      assertThat(here.reload()).isTrue();
+      oldGoneHere.set(true);
+      oldGoneThereFrom.set(generation.get() + 2);
+      awaitGeneration(generation, oldGoneThereFrom.get());
+      Thread.sleep(100);
+    } finally {
+      stop.set(true);
+      pool.shutdown();
+    }
+    assertThat(pool.awaitTermination(30, TimeUnit.SECONDS)).isTrue();
+    for (Future<?> f : work) {
+      f.get();
+    }
+    assertThat(violations).isEmpty();
+    assertThat(checks.get()).isGreaterThan(1_000);
+    assertThat(here.authenticate(old.key())).isEmpty();
+    assertThat(there.authenticate(old.key())).isEmpty();
+    assertThat(there.authenticate(fresh.get())).contains(m);
+    assertThat(store.list(Optional.of(m), 10))
+        .extracting(ApiKeyStore.StoredKey::label, ApiKeyStore.StoredKey::revoked)
+        .containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple("old", true),
+            org.assertj.core.groups.Tuple.tuple("new", false));
+  }
+
+  private static void awaitGeneration(AtomicLong generation, long target)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (generation.get() < target) {
+      if (System.nanoTime() > deadline) {
+        throw new AssertionError("the other instance did not refresh");
+      }
+      Thread.sleep(5);
+    }
   }
 }

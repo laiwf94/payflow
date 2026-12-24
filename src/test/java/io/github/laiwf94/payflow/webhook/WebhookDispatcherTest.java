@@ -187,16 +187,26 @@ class WebhookDispatcherTest {
 
   private WebhookDispatcher dispatcher(WebhookProperties p, Clock c, AddressPolicy policy)
       throws Exception {
-    SafeHttpSender sender =
-        new SafeHttpSender(
-            policy,
-            SafeHttpSender.Resolver.SYSTEM,
-            SSLContext.getDefault(),
-            new SafeHttpSender.Options(p.connectTimeout(), p.timeout(), p.maxResponseBody()),
-            "payflow-webhooks/test");
+    return dispatcher(p, c, policy, endpointService);
+  }
+
+  private static SafeHttpSender sender(WebhookProperties p, AddressPolicy policy) throws Exception {
+    return new SafeHttpSender(
+        policy,
+        SafeHttpSender.Resolver.SYSTEM,
+        SSLContext.getDefault(),
+        new SafeHttpSender.Options(p.connectTimeout(), p.timeout(), p.maxResponseBody()),
+        "payflow-webhooks/test");
+  }
+
+  /** A dispatcher whose endpoints open their secrets with {@code service}'s key ring. */
+  private WebhookDispatcher dispatcher(
+      WebhookProperties p, Clock c, AddressPolicy policy, WebhookEndpointService service)
+      throws Exception {
+    SafeHttpSender sender = sender(p, policy);
     return new WebhookDispatcher(
         deliveries,
-        endpointService,
+        service,
         sender,
         p,
         c,
@@ -921,6 +931,108 @@ class WebhookDispatcherTest {
     assertThat(stored(ep).state()).isEqualTo(WebhookEndpoint.State.ENABLED);
     assertThat(stored(ep).failingSince()).isNotNull();
     assertThat(d.runOnce()).isZero();
+  }
+
+  /**
+   * A secret that doesn't open here, sealed by a key this instance lacks or tampered with in the
+   * table, sends nothing unsigned or wrongly signed: the attempt records why, without the secret or
+   * any key, and the delivery waits. An instance whose ring has the key sends it, signed with the
+   * right secret; the tampered one never goes out.
+   */
+  @Test
+  void aSecretThatDoesNotOpenSendsNothingUntilAnInstanceWithItsKeyDoes() throws Exception {
+    String key9 = SecretBox.generateKey();
+    SecretBox other = SecretBox.of("test9:" + key9);
+    WebhookEndpoint e =
+        WebhookEndpoint.created(
+            UUID.randomUUID(),
+            "acme",
+            merchant.url("/unknown-key"),
+            null,
+            List.of("*"),
+            clock.instant());
+    String secret = "whsec_test_" + UUID.randomUUID();
+    endpointRepo.insert(
+        e, other.seal(secret, WebhookEndpointRepository.secretContext("acme", e.id())));
+    UUID unknownKey = e.id();
+    UUID tampered = endpoint(merchant.url("/tampered"));
+    jdbc.sql(
+            """
+            UPDATE webhook_endpoints
+            SET secret_ciphertext = set_byte(secret_ciphertext, 2,
+                                             get_byte(secret_ciphertext, 2) # 1)
+            WHERE id = :id
+            """)
+        .param("id", tampered)
+        .update();
+    relayed(event(UUID.randomUUID(), 1, "order.created", "acme"));
+    Map<UUID, UUID> deliveryOf = new HashMap<>();
+    jdbc.sql("SELECT endpoint_id, id FROM webhook_deliveries")
+        .query((rs, i) -> deliveryOf.put(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)))
+        .list();
+
+    WebhookDispatcher here = dispatcher(props());
+    assertThat(here.runOnce()).isEqualTo(2);
+    assertThat(merchant.received).isEmpty();
+    Map<UUID, String> errors = new HashMap<>();
+    for (UUID ep : List.of(unknownKey, tampered)) {
+      UUID d = deliveryOf.get(ep);
+      assertThat(state(d)).isEqualTo("PENDING");
+      assertThat(nextAttempt(d)).isAfter(clock.instant());
+      Map<String, Object> a = attempts(d).getFirst();
+      assertThat(a.get("response_status")).isNull();
+      errors.put(ep, (String) a.get("error"));
+      assertThat(stored(ep).failingSince()).as("not the endpoint's fault").isNull();
+    }
+    assertThat(errors)
+        .containsEntry(
+            unknownKey, "secret: secret key test9 is not configured; add it to PAYFLOW_SECRET_KEYS")
+        .containsEntry(
+            tampered,
+            "secret: sealed value doesn't open: tampered with, or sealed for another row");
+    for (String err : errors.values()) {
+      assertThat(err)
+          .doesNotContain(secret)
+          .doesNotContain(secrets.get(tampered))
+          .doesNotContain(key9);
+    }
+
+    // An instance that has test9 beside the application's key sends the first one, signed with the
+    // secret it was created with.
+    String appKeys = "test1:yJmprKpoQ1GsL8d4WYey467o5e3NX9aIimve8VXr3UQ=";
+    WebhookProperties p = props();
+    AddressPolicy policy = AddressPolicy.allowing(p.allowedNetworks());
+    WebhookEndpointService keyed =
+        new WebhookEndpointService(
+            endpointRepo,
+            deliveries,
+            SecretBox.of(appKeys + ",test9:" + key9),
+            clock,
+            sender(p, policy),
+            json);
+    WebhookDispatcher withKey = dispatcher(p, clock, policy, keyed);
+    clock.advance(Duration.ofHours(1));
+    assertThat(withKey.runOnce()).isEqualTo(2);
+    assertThat(merchant.received)
+        .singleElement()
+        .satisfies(
+            r -> {
+              assertThat(r.path()).isEqualTo("/unknown-key");
+              long now = clock.instant().getEpochSecond();
+              assertThat(
+                      WebhookSignature.verify(
+                          r.header(WebhookSignature.HEADER),
+                          r.body().getBytes(StandardCharsets.UTF_8),
+                          secret,
+                          now,
+                          WebhookSignature.DEFAULT_TOLERANCE))
+                  .isTrue();
+            });
+    assertThat(state(deliveryOf.get(unknownKey))).isEqualTo("SUCCEEDED");
+    assertThat(state(deliveryOf.get(tampered))).isEqualTo("PENDING");
+    assertThat(attempts(deliveryOf.get(tampered)))
+        .hasSize(2)
+        .allSatisfy(a -> assertThat((String) a.get("error")).startsWith("secret: sealed value"));
   }
 
   @Test
