@@ -410,6 +410,9 @@ notes on GitHub link here.
 
 ### Fixed
 
+- kafka-clients 4.2.1 to 4.2.2 for GHSA-7xcv-9qfj-9q57, GHSA-j27v-m9ww-p89m and
+  GHSA-ppj6-m59w-vr92, critical protocol-parsing and OAUTHBEARER advisories (#96). payflow runs no
+  broker and doesn't use OAUTHBEARER, but the generated protocol readers are client code too.
 - Tomcat 11.0.27 to 11.0.30 for GHSA-hjgg-fgrg-v37h, a critical RewriteValve advisory (#91).
   payflow configures no RewriteValve, but osv-scanner rightly refuses the version.
 
