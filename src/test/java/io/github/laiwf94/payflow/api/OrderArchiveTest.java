@@ -387,6 +387,12 @@ class OrderArchiveTest {
     assertThat(holding("ZX9 4QQ")).isEmpty();
     assertThat(sealedAddress(id)).as("the encrypted copy is dropped too").isNull();
 
+    // The timeline is written by a consumer behind the outbox relay, so the first redaction's
+    // event can reach it after the snapshot below and look like a write by the second.
+    await()
+        .atMost(SETTLE)
+        .until(() -> api.get("/v1/orders/" + id + "/events").body().contains("\"order.redacted\""));
+
     // Archived again, a second redaction answers the same, leaves it archived and writes nothing.
     assertThat(archiver.round()).isEqualTo(1);
     long events = count("order_timeline") + count("outbox");
