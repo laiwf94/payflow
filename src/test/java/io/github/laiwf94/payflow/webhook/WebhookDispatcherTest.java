@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.stream.LongStream;
 import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -163,13 +164,23 @@ class WebhookDispatcherTest {
 
   private static WebhookProperties props(
       Duration timeout, int concurrency, int perEndpoint, Duration window, Duration grace) {
+    return props(timeout, concurrency, perEndpoint, window, grace, Duration.ofMillis(20));
+  }
+
+  private static WebhookProperties props(
+      Duration timeout,
+      int concurrency,
+      int perEndpoint,
+      Duration window,
+      Duration grace,
+      Duration pollInterval) {
     return new WebhookProperties(
         List.of("127.0.0.1/32"),
         Duration.ofSeconds(1),
         timeout,
         1024,
         true,
-        Duration.ofMillis(20),
+        pollInterval,
         16,
         concurrency,
         perEndpoint,
@@ -629,6 +640,52 @@ class WebhookDispatcherTest {
         Duration.ofSeconds(15));
     // Never more than the per-endpoint limit at the slow endpoint at once.
     assertThat(merchant.maxInFlight.get("/slow").get()).isEqualTo(2);
+  }
+
+  @Test
+  void aFinishedAttemptClaimsTheNextWithoutWaitingForThePoll() throws Exception {
+    endpoint(merchant.url("/busy"));
+    List<Long> ids = new ArrayList<>();
+    for (int i = 0; i < 100; i++) {
+      ids.add(event(UUID.randomUUID(), 1, "order.created", "acme"));
+    }
+    // One order's events go one at a time: each is due only once the one before it succeeded.
+    UUID chain = UUID.randomUUID();
+    for (int seq = 1; seq <= 200; seq++) {
+      ids.add(event(chain, seq, "order.updated", "acme"));
+    }
+    relayed(ids.toArray(Long[]::new));
+    merchant.answer = r -> new Reply(200, 2);
+    long start = System.nanoTime();
+
+    // A 2 s poll and 4 slots for the endpoint: waiting for the poll after each short claim would
+    // take 50 polls for the single events and 200 for the chain, over six minutes.
+    running(
+        props(
+            Duration.ofSeconds(3),
+            8,
+            4,
+            Duration.ofDays(3),
+            Duration.ofSeconds(1),
+            Duration.ofSeconds(2)));
+
+    await(() -> merchant.received.size() == 300, Duration.ofSeconds(10));
+    Duration took = Duration.ofNanos(System.nanoTime() - start);
+    String chainId = chain.toString();
+    assertThat(
+            merchant.received.stream()
+                .filter(r -> json.readTree(r.body()).get("order_id").asString().equals(chainId))
+                .map(this::seq))
+        .containsExactlyElementsOf(LongStream.rangeClosed(1, 200).boxed().toList());
+    assertThat(merchant.maxInFlight.get("/busy").get()).isLessThanOrEqualTo(4);
+    assertThat(took).isLessThan(Duration.ofSeconds(10));
+    await(
+        () ->
+            jdbc.sql("SELECT count(*) FROM webhook_deliveries WHERE state = 'SUCCEEDED'")
+                    .query(Integer.class)
+                    .single()
+                == 300,
+        Duration.ofSeconds(5));
   }
 
   @Test

@@ -1499,6 +1499,14 @@ attempt of the instance that claimed it next. Each claim goes to a virtual threa
   past it is handed straight back with its attempt returned. An endpoint that hangs until every
   attempt times out therefore holds 8 of the 64 slots; `WebhookDispatcherTest` has a slow
   endpoint at its limit of 2 while a second endpoint's six deliveries all land.
+- **A finished attempt claims the next.** Every attempt that ends wakes the dispatcher, which
+  claims again at once instead of at the next poll (500 ms). Without that, an endpoint at its
+  limit, or an order whose next event waits on the one in flight, got 8 deliveries per poll per
+  instance at most: one busy endpoint drained about 10 a second while a merchant's orders made 100
+  events a second (#98). With the fix, the same run sent that endpoint 60-70 deliveries a second
+  while instances restarted, and the last one arrived 79 s after the load stopped instead of
+  over ten minutes later. `WebhookDispatcherTest` drains 300 deliveries, 200 of them one order's
+  events in sequence, through a limit of 4 with a 2 s poll in a few seconds.
 - **Disabled and deleted endpoints.** A disabled endpoint's pending deliveries wait, and go out
   once it is enabled again; while disabled it gets no new ones. Deleting an endpoint gives up
   its pending deliveries in the same transaction.

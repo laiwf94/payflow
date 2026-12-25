@@ -414,6 +414,11 @@ notes on GitHub link here.
 
 ### Fixed
 
+- One busy webhook endpoint fell behind under load (#98): a finished attempt didn't wake the
+  dispatcher, so an endpoint at its per-endpoint limit, or an order whose next event waited on
+  the one in flight, got at most 8 deliveries per 500 ms poll per instance. Two instances sent one
+  endpoint 20-30 deliveries a second against 100 events a second, and drained the backlog at 8-14
+  a second once the load stopped. Every attempt that ends now claims the next at once.
 - kafka-clients 4.2.1 to 4.2.2 for GHSA-7xcv-9qfj-9q57, GHSA-j27v-m9ww-p89m and
   GHSA-ppj6-m59w-vr92, critical protocol-parsing and OAUTHBEARER advisories (#96). payflow runs no
   broker and doesn't use OAUTHBEARER, but the generated protocol readers are client code too.

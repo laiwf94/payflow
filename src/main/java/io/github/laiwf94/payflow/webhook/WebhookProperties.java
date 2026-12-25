@@ -15,7 +15,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param timeout time one delivery attempt may take, from the lookup to the last byte read
  * @param maxResponseBody bytes of the merchant's answer kept for the delivery log
  * @param enabled run the background dispatcher
- * @param pollInterval idle wait between polls when the relay hasn't woken the dispatcher
+ * @param pollInterval idle wait between polls when neither the relay nor a finished attempt has
+ *     woken the dispatcher
  * @param batchSize deliveries claimed per poll
  * @param concurrency deliveries this instance sends at once
  * @param perEndpoint deliveries to one endpoint this instance sends at once, so one slow endpoint

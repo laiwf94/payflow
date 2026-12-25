@@ -393,6 +393,9 @@ public class WebhookDispatcher implements SmartLifecycle {
               log.error("webhook attempt failed", e);
             } finally {
               permits.release();
+              // A slot is free, and the endpoint, or the order whose next event waited on this
+              // one, may have more to send: claim again now rather than at the next poll.
+              wakeUp();
             }
           });
     } catch (RejectedExecutionException e) {
