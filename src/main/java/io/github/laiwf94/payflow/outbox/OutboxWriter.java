@@ -103,7 +103,7 @@ public class OutboxWriter {
     payload.put("event_id", eventId);
     payload.put("event_type", type);
     payload.putAll(fields);
-    payload.put("occurred_at", now.atOffset(ZoneOffset.UTC).toString());
+    payload.put("occurred_at", timestamp(now));
     insert(eventId, aggregateId, 1, type, payload, order.correlationId(), traceparent, now);
     return eventId;
   }
@@ -137,8 +137,7 @@ public class OutboxWriter {
     }
     if (order.reauthorizedAt() != null && order.state() == OrderState.PAYMENT_AUTHORIZED) {
       payload.put(
-          "authorization_expires_at",
-          order.authorizationExpiresAt().atOffset(ZoneOffset.UTC).toString());
+          "authorization_expires_at", timestamp(order.authorizationExpiresAt()));
     }
     if (refund != null) {
       Map<String, Object> r = new LinkedHashMap<>();
@@ -156,7 +155,7 @@ public class OutboxWriter {
       }
       payload.put("refund", r);
     }
-    payload.put("occurred_at", now.atOffset(ZoneOffset.UTC).toString());
+    payload.put("occurred_at", timestamp(now));
     insert(
         eventId,
         order.id(),
@@ -213,6 +212,15 @@ public class OutboxWriter {
         .or(Traces::current)
         .map(c -> c.child().header())
         .orElse(null);
+  }
+
+  /**
+   * An instant as events write it: RFC 3339 in UTC, always with seconds, and with as many fraction
+   * digits as it has, in groups of three. {@code OffsetDateTime.toString()} leaves the seconds out
+   * on a whole minute ({@code 2026-11-15T07:00Z}), which RFC 3339 parsers refuse (#99).
+   */
+  static String timestamp(Instant instant) {
+    return instant.toString();
   }
 
   private String write(Object value) {

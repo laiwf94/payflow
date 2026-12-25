@@ -426,6 +426,8 @@ notes on GitHub link here.
 
 ### Fixed
 
+- Event timestamps (`occurred_at`, `authorization_expires_at`) lost their seconds on a whole
+  minute, `2026-11-15T07:00Z`, which RFC 3339 parsers refuse (#99). They now always have them.
 - One busy webhook endpoint fell behind under load (#98): a finished attempt didn't wake the
   dispatcher, so an endpoint at its per-endpoint limit, or an order whose next event waited on
   the one in flight, got at most 8 deliveries per 500 ms poll per instance. Two instances sent one
