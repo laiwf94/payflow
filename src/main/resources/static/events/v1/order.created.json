@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.created, version 1",
+  "description": "A new order, before its saga starts.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.created"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "seq": {
+      "const": 0
+    },
+    "state": {
+      "const": "PENDING"
+    }
+  }
+}

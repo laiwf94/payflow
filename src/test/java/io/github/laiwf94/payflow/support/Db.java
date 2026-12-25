@@ -1,5 +1,6 @@
 package io.github.laiwf94.payflow.support;
 
+import java.util.List;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
@@ -21,8 +22,18 @@ public final class Db {
    * still close a cycle with it; Postgres then rolls the {@code TRUNCATE} back as the deadlock's
    * victim, and it is run again, up to five times, rather than leave the test a database that
    * wasn't emptied (#94).
+   *
+   * <p>Before it empties them, every event in the outbox and every webhook-only notice is checked
+   * against its published schema ({@link EventContract}); a violation fails the caller once the
+   * tables are empty, so the next test starts clean.
    */
   public static void truncateAll(JdbcClient jdbc) {
+    List<String> violations = EventContract.scan(jdbc);
+    truncate(jdbc);
+    EventContract.failOn(violations);
+  }
+
+  private static void truncate(JdbcClient jdbc) {
     String tables =
         String.join(
             ", ",

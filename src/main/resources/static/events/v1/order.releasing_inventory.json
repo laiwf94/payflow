@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.releasing_inventory, version 1",
+  "description": "The order moved to RELEASING_INVENTORY.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.releasing_inventory"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "RELEASING_INVENTORY"
+    },
+    "previous_state": {
+      "enum": [
+        "PENDING",
+        "INVENTORY_RESERVED",
+        "REVERSING_PAYMENT"
+      ]
+    }
+  },
+  "required": [
+    "previous_state"
+  ]
+}

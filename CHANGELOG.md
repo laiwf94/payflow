@@ -25,6 +25,12 @@ notes on GitHub link here.
 
 ### Added
 
+- A versioned event contract (#32). Every event type has a JSON Schema in
+  `static/events/v1/`, served at `/events/v1/<type>.json`, and every event carries
+  `event_version` (1). Pings and `webhook_endpoint.disabled` notices also carry `occurred_at`.
+  `scripts/event_contract.py` fails CI and the release workflow on any change to a published
+  type and version that a consumer couldn't ignore, compared with the last release and with the
+  parent commit. Every event the test suite writes is checked against its schema.
 - `examples/key-rotation.py` (#31), outside the gate. On the compose stack's two instances it
   rotates a merchant's API key and the sealing key, and redacts a customer's archived orders, all
   under load. It then checks that:

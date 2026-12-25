@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "refund.succeeded, version 1",
+  "description": "Every tender returned its share of the refund.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "refund.succeeded"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "enum": [
+        "COMPLETED",
+        "PARTIALLY_REFUNDED",
+        "REFUNDED"
+      ]
+    },
+    "refund": {
+      "allOf": [
+        {
+          "$ref": "order-event.json#/$defs/refund"
+        }
+      ],
+      "properties": {
+        "state": {
+          "const": "SUCCEEDED"
+        }
+      }
+    }
+  },
+  "required": [
+    "refund"
+  ]
+}

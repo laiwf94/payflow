@@ -1295,6 +1295,46 @@ When Kafka is down, orders keep flowing: readiness depends on Postgres only, eve
 table, and a gauge shows the backlog and the age of its oldest event. A day
 that still holds unpublished events is not dropped, however old it is.
 
+### The event contract
+
+Every event has a JSON Schema, published in the jar under `static/events/v1/` and served at
+`/events/v1/<type>.json` beside `/openapi.yaml`: one file per type (`order.completed.json`),
+built on `envelope.json` and the order fields in `order-event.json`. There are 22 types: the 16
+order events, the three refund events, `ops.action_taken` on the operator topic, and the two
+webhook-only notices, `ping` and `webhook_endpoint.disabled`. Each type's file says exactly
+what it allows: `order.completed` is `COMPLETED` after `PAYMENT_CAPTURED`; `order.created` has
+`seq` 0; `refund.failed` names a failure code; `order.partially_refunded` may also follow
+itself, when a second partial refund settles.
+
+The envelope (id, type, version, occurred_at, data) is flat. Its fields are the top-level
+`event_id`, `event_type`, `event_version` and `occurred_at`, and the type's data are the other
+top-level fields. Nesting the data under a `data` key would have broken every consumer and
+webhook receiver written so far, which is the kind of change the contract exists to stop.
+`event_version` is the only new field, so a reader can tell which schema an event follows from
+the body alone, whether it came from Kafka, a webhook or a replay.
+
+A published type and version only ever gain fields, and consumers must ignore fields they don't
+know. A change a consumer couldn't ignore (a field removed or retyped, a value an enum didn't
+have, a looser pattern or bound, a required field made optional) goes into a new version's file,
+`v2/<type>.json`, beside the old one. `scripts/event_contract.py` enforces this in CI and in the
+release workflow. It compares the schemas with those of the newest `vX.Y.Z` tag reachable from
+the parent commit, and with the parent commit itself, so main can't take an incompatible change
+between releases either. It folds every `$ref` and `allOf` into one schema per type and refuses
+any keyword it doesn't understand, so it never passes a change it didn't check. Like the OpenAPI
+contract test, it handles only the subset of JSON Schema the documents use (about 350 lines,
+standard library only) instead of adding a schema library to the build.
+
+The tests hold payflow to the schemas, and are stricter than the schemas themselves: an event
+may carry no field its schema doesn't declare. `Db.truncateAll`, which nearly every database
+test calls, first checks every outbox event and webhook-only notice in the database against its
+schema, and a last scan runs when the suite ends, so every event that any test writes is
+checked. The few rows tests insert by hand to set up the outbox carry no `event_version` and are
+skipped. A writer that forgot `event_version` would still be caught, because the report in
+`build/event-contract/` lists every type no test produced, and the test task fails when the whole
+suite ran and one is missing. `EventSchemasTest` checks that the schemas name exactly the types
+payflow writes, that the example in docs/webhooks.md is valid, and that the validator rejects
+what it should.
+
 ### Daily partitions
 
 The outbox is partitioned by day of `created_at` (UTC), and published events leave when their day

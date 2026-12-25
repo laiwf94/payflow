@@ -119,6 +119,30 @@ tasks.test {
     val logScan = layout.buildDirectory.dir("log-scan")
     outputs.dir(logScan)
     doFirst { logScan.get().asFile.deleteRecursively() }
+    // EventContractListener holds every event the suite writes to its schema in static/events and
+    // reports the types no test produced; a violation fails the task, and so does an unseen type
+    // when the whole suite ran (not with --tests).
+    val eventContract = layout.buildDirectory.dir("event-contract")
+    val wholeSuite = gradle.startParameter.taskRequests.none { "--tests" in it.args }
+    outputs.dir(eventContract)
+    doFirst { eventContract.get().asFile.deleteRecursively() }
+    doLast {
+        val reports = eventContract.get().asFile.listFiles { f -> f.name.endsWith(".txt") }.orEmpty()
+        if (reports.isEmpty()) {
+            throw GradleException("the event contract wrote no report: is EventContractListener registered?")
+        }
+        val failing = reports.filter { r ->
+            val lines = r.readLines()
+            lines.none { it == "violations: 0" } || (wholeSuite && lines.none { it.startsWith("unseen: 0 ") })
+        }
+        if (failing.isNotEmpty()) {
+            throw GradleException(
+                "events don't follow their schemas, or a type was never produced:\n" +
+                    failing.joinToString("\n") { it.readText() },
+            )
+        }
+        reports.forEach { r -> logger.lifecycle("event contract: " + r.readLines().take(4).joinToString(", ")) }
+    }
     doLast {
         val reports = logScan.get().asFile.listFiles { f -> f.name.endsWith(".txt") }.orEmpty()
         if (reports.isEmpty()) {

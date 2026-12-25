@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.inventory_reserved, version 1",
+  "description": "The order moved to INVENTORY_RESERVED.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.inventory_reserved"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "INVENTORY_RESERVED"
+    },
+    "previous_state": {
+      "enum": [
+        "PENDING"
+      ]
+    }
+  },
+  "required": [
+    "previous_state"
+  ]
+}

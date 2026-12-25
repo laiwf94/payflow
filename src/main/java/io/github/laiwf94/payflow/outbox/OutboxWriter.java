@@ -34,6 +34,15 @@ public class OutboxWriter {
    */
   public static final String OPS_PREFIX = "ops.";
 
+  /**
+   * The schema version every event carries as {@code event_version}. Each type's schema is {@code
+   * static/events/v<version>/<type>.json}, published at {@code /events/v<version>/<type>.json}. A
+   * version only ever gains fields; a change a consumer could not ignore needs a new version of
+   * that type, written beside the old one, and CI ({@code scripts/event_contract.py}) refuses any
+   * other change to a published version.
+   */
+  public static final int EVENT_VERSION = 1;
+
   private final JdbcClient jdbc;
   private final ObjectMapper json;
   private final OutboxSignal signal;
@@ -102,6 +111,7 @@ public class OutboxWriter {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("event_id", eventId);
     payload.put("event_type", type);
+    payload.put("event_version", EVENT_VERSION);
     payload.putAll(fields);
     payload.put("occurred_at", timestamp(now));
     insert(eventId, aggregateId, 1, type, payload, order.correlationId(), traceparent, now);
@@ -114,6 +124,7 @@ public class OutboxWriter {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("event_id", eventId);
     payload.put("event_type", type);
+    payload.put("event_version", EVENT_VERSION);
     payload.put("order_id", order.id());
     payload.put("merchant_id", order.merchantId());
     if (order.merchantReference() != null) {
@@ -136,8 +147,7 @@ public class OutboxWriter {
       payload.put("cancel_reason", order.cancelReason().code());
     }
     if (order.reauthorizedAt() != null && order.state() == OrderState.PAYMENT_AUTHORIZED) {
-      payload.put(
-          "authorization_expires_at", timestamp(order.authorizationExpiresAt()));
+      payload.put("authorization_expires_at", timestamp(order.authorizationExpiresAt()));
     }
     if (refund != null) {
       Map<String, Object> r = new LinkedHashMap<>();

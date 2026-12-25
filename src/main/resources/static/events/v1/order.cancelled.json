@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.cancelled, version 1",
+  "description": "The order moved to CANCELLED.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.cancelled"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "CANCELLED"
+    },
+    "previous_state": {
+      "enum": [
+        "RELEASING_INVENTORY"
+      ]
+    }
+  },
+  "required": [
+    "previous_state"
+  ]
+}

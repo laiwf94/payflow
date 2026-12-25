@@ -48,6 +48,10 @@ jobs:
       # The whole gate again, on the tagged commit, with the release version baked in.
       - name: Check and package
         run: ./gradlew check bootJar -PreleaseVersion=${{ steps.version.outputs.version }}
+      # The event schemas against the previous release's: a released type and version may only
+      # gain fields.
+      - name: Event contract
+        run: python3 scripts/event_contract.py
       - name: SBOM and checksums
         env:
           VERSION: ${{ steps.version.outputs.version }}

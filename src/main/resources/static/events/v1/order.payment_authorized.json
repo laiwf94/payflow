@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.payment_authorized, version 1",
+  "description": "The order moved to PAYMENT_AUTHORIZED.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.payment_authorized"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "PAYMENT_AUTHORIZED"
+    },
+    "previous_state": {
+      "enum": [
+        "INVENTORY_RESERVED"
+      ]
+    }
+  },
+  "required": [
+    "previous_state"
+  ]
+}

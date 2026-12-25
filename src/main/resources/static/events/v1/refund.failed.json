@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "refund.failed, version 1",
+  "description": "The refund was refused (FAILED), or some tenders returned their share and others refused (PARTIALLY_FAILED, which also carries refunded).",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "refund.failed"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "enum": [
+        "COMPLETED",
+        "PARTIALLY_REFUNDED",
+        "REFUNDED"
+      ]
+    },
+    "refund": {
+      "allOf": [
+        {
+          "$ref": "order-event.json#/$defs/refund"
+        }
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "FAILED",
+            "PARTIALLY_FAILED"
+          ]
+        }
+      },
+      "required": [
+        "failure_code"
+      ]
+    }
+  },
+  "required": [
+    "refund"
+  ]
+}

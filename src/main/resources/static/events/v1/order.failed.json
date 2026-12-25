@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.failed, version 1",
+  "description": "The order moved to FAILED.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.failed"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "FAILED"
+    },
+    "previous_state": {
+      "enum": [
+        "RELEASING_INVENTORY"
+      ]
+    }
+  },
+  "required": [
+    "previous_state"
+  ]
+}

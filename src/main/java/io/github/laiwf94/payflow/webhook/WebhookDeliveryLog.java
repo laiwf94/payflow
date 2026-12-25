@@ -1,5 +1,6 @@
 package io.github.laiwf94.payflow.webhook;
 
+import io.github.laiwf94.payflow.outbox.OutboxWriter;
 import io.github.laiwf94.payflow.webhook.WebhookDeliveryRepository.Delivery;
 import io.github.laiwf94.payflow.webhook.WebhookDeliveryRepository.Detail;
 import io.github.laiwf94.payflow.webhook.WebhookDeliveryRepository.Replayed;
@@ -153,9 +154,11 @@ public class WebhookDeliveryLog {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("event_id", eventId);
     payload.put("event_type", WebhookEvents.PING);
+    payload.put("event_version", OutboxWriter.EVENT_VERSION);
     payload.put("merchant_id", merchant);
     payload.put("endpoint_id", endpointId);
     payload.put("created_at", now.toString());
+    payload.put("occurred_at", now.toString());
     UUID id = deliveries.enqueuePing(endpointId, eventId, json.writeValueAsString(payload), now);
     wakeDispatcherAfterCommit();
     return deliveries.find(endpointId, id).orElseThrow().delivery();

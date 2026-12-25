@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.payment_reauthorized, version 1",
+  "description": "payflow extended the authorization of a manual-capture order still waiting for its capture. The order stays PAYMENT_AUTHORIZED.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.payment_reauthorized"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "PAYMENT_AUTHORIZED"
+    }
+  },
+  "required": [
+    "capture_mode",
+    "authorization_expires_at"
+  ]
+}

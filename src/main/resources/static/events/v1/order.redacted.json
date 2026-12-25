@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.redacted, version 1",
+  "description": "The finished order's personal data was erased. The order stays in its state; no event ever carries an address.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.redacted"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "enum": [
+        "COMPLETED",
+        "FAILED",
+        "CANCELLED",
+        "PARTIALLY_REFUNDED",
+        "REFUNDED"
+      ]
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

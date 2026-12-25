@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ops.action_taken, version 1",
+  "description": "An operator retried or resolved a stuck order. Published to the operator topic, never to the order stream or to webhooks.",
+  "allOf": [
+    {
+      "$ref": "envelope.json"
+    }
+  ],
+  "properties": {
+    "action_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "The action's id, and the Kafka key."
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "retry",
+        "resolve"
+      ]
+    },
+    "operator": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Who took the action."
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Why, as the operator wrote it."
+    },
+    "order_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "The order acted on."
+    },
+    "merchant_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "expected_version": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The order version the operator saw."
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The order's version after the action."
+    },
+    "previous_state": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "INVENTORY_RESERVED",
+        "PAYMENT_AUTHORIZED",
+        "PAYMENT_CAPTURED",
+        "COMPLETED",
+        "CANCELLING_SHIPMENT",
+        "REVERSING_PAYMENT",
+        "RELEASING_INVENTORY",
+        "FAILED",
+        "CANCELLED",
+        "PARTIALLY_REFUNDED",
+        "REFUNDED"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "INVENTORY_RESERVED",
+        "PAYMENT_AUTHORIZED",
+        "PAYMENT_CAPTURED",
+        "COMPLETED",
+        "CANCELLING_SHIPMENT",
+        "REVERSING_PAYMENT",
+        "RELEASING_INVENTORY",
+        "FAILED",
+        "CANCELLED",
+        "PARTIALLY_REFUNDED",
+        "REFUNDED"
+      ]
+    },
+    "failure_code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The X-Request-Id of the operator's request."
+    },
+    "event_type": {
+      "const": "ops.action_taken"
+    },
+    "event_version": {
+      "const": 1
+    }
+  },
+  "required": [
+    "action_id",
+    "action",
+    "operator",
+    "reason",
+    "order_id",
+    "merchant_id",
+    "expected_version",
+    "version",
+    "previous_state",
+    "state"
+  ]
+}

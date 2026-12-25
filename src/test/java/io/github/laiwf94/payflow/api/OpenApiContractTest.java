@@ -15,6 +15,7 @@ import io.github.laiwf94.payflow.support.Api;
 import io.github.laiwf94.payflow.support.Db;
 import io.github.laiwf94.payflow.support.TestKeys;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +82,18 @@ class OpenApiContractTest {
     Api.Response r = new Api(port, null).get("/openapi.yaml");
     assertThat(r.status()).isEqualTo(200);
     assertThat(r.body()).startsWith("openapi: 3.1.0");
+  }
+
+  @Test
+  void theEventSchemasAreServedWithoutAuthentication() throws Exception {
+    Api anonymous = new Api(port, null);
+    for (String file : List.of("envelope.json", "order-event.json", "order.completed.json")) {
+      Api.Response r = anonymous.get("/events/v1/" + file);
+      assertThat(r.status()).as(file).isEqualTo(200);
+      try (InputStream in = getClass().getResourceAsStream("/static/events/v1/" + file)) {
+        assertThat(r.body()).isEqualTo(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+      }
+    }
   }
 
   @Test

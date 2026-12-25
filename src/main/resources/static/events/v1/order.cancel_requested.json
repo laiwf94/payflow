@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.cancel_requested, version 1",
+  "description": "A cancel was asked for, by the merchant or because a reservation or payment window ran out. The saga acts on it next; the order has not moved yet.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.cancel_requested"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "enum": [
+        "PENDING",
+        "INVENTORY_RESERVED",
+        "PAYMENT_AUTHORIZED"
+      ]
+    }
+  },
+  "required": [
+    "cancel_reason"
+  ]
+}

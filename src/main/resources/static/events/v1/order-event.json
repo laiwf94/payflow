@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Definitions shared by order and refund events, version 1",
+  "$defs": {
+    "event": {
+      "description": "An event in an order's stream: the envelope and the order as it is after the event. Kafka key: order_id.",
+      "allOf": [
+        {
+          "$ref": "envelope.json"
+        }
+      ],
+      "properties": {
+        "order_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "description": "The order the event is about."
+        },
+        "merchant_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "description": "The merchant that owns the order."
+        },
+        "merchant_reference": {
+          "type": "string",
+          "pattern": "^[\\x21-\\x7e]{1,128}$",
+          "description": "The merchant's own reference, when the order was created with one."
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The event's place in its order's stream: 0 for order.created, then one more for each later event of the order, refund events included, with no gaps."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "INVENTORY_RESERVED",
+            "PAYMENT_AUTHORIZED",
+            "PAYMENT_CAPTURED",
+            "COMPLETED",
+            "CANCELLING_SHIPMENT",
+            "REVERSING_PAYMENT",
+            "RELEASING_INVENTORY",
+            "FAILED",
+            "CANCELLED",
+            "PARTIALLY_REFUNDED",
+            "REFUNDED"
+          ],
+          "description": "The order's state after the event."
+        },
+        "previous_state": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "INVENTORY_RESERVED",
+            "PAYMENT_AUTHORIZED",
+            "PAYMENT_CAPTURED",
+            "COMPLETED",
+            "CANCELLING_SHIPMENT",
+            "REVERSING_PAYMENT",
+            "RELEASING_INVENTORY",
+            "FAILED",
+            "CANCELLED",
+            "PARTIALLY_REFUNDED",
+            "REFUNDED"
+          ],
+          "description": "The order's state before the event, on events that moved it."
+        },
+        "capture_mode": {
+          "type": "string",
+          "enum": [
+            "manual"
+          ],
+          "description": "Present, as manual, on every event of an order the merchant captures."
+        },
+        "amount": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The order's amount in minor units of currency."
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$",
+          "description": "ISO 4217 code."
+        },
+        "failure_code": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why the order failed, once it has."
+        },
+        "cancel_reason": {
+          "type": "string",
+          "enum": [
+            "requested",
+            "reservation_expired",
+            "payment_expired"
+          ],
+          "description": "Why the order is being cancelled, once a cancel was asked for."
+        },
+        "authorization_expires_at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+          "description": "When the extended authorization of a waiting manual-capture order lapses, from its reauthorization until it is captured or cancelled."
+        }
+      },
+      "required": [
+        "order_id",
+        "merchant_id",
+        "seq",
+        "state",
+        "amount",
+        "currency"
+      ]
+    },
+    "refund": {
+      "type": "object",
+      "description": "The refund the event is about, as it is after the event.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "description": "The refund's id."
+        },
+        "amount": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "What the refund asks back, in minor units of the order's currency."
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The items refunded, for a refund of items rather than of an amount.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sku": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              "quantity": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              }
+            },
+            "required": [
+              "sku",
+              "quantity"
+            ]
+          }
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "SUCCEEDED",
+            "FAILED",
+            "PARTIALLY_FAILED"
+          ]
+        },
+        "refunded": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "What went back, on a refund that partly failed."
+        },
+        "failure_code": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why the refund was refused."
+        }
+      },
+      "required": [
+        "id",
+        "amount",
+        "state"
+      ]
+    }
+  }
+}

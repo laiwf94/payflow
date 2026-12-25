@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.refunded, version 1",
+  "description": "The order moved to REFUNDED.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.refunded"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "REFUNDED"
+    },
+    "previous_state": {
+      "enum": [
+        "COMPLETED",
+        "PARTIALLY_REFUNDED"
+      ]
+    }
+  },
+  "required": [
+    "previous_state"
+  ]
+}

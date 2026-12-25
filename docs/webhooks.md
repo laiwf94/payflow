@@ -50,9 +50,17 @@ nothing, so never verify a re-serialized copy):
 
 <!-- example: body -->
 ```json
-{"seq": 4, "state": "COMPLETED", "amount": 2500, "currency": "EUR", "event_id": "0b6f3f8e-2a4c-4d71-9a51-6f0e5b7c9d12", "order_id": "5f2d7c1a-8e3b-4c90-b6a4-1d2e3f4a5b6c", "event_type": "order.completed", "merchant_id": "acme", "occurred_at": "2026-11-15T07:00:00.123456Z", "previous_state": "PAYMENT_CAPTURED", "merchant_reference": "ord-1042"}
+{"seq": 4, "state": "COMPLETED", "amount": 2500, "currency": "EUR", "event_id": "0b6f3f8e-2a4c-4d71-9a51-6f0e5b7c9d12", "order_id": "5f2d7c1a-8e3b-4c90-b6a4-1d2e3f4a5b6c", "event_type": "order.completed", "merchant_id": "acme", "occurred_at": "2026-11-15T07:00:00.123456Z", "event_version": 1, "previous_state": "PAYMENT_CAPTURED", "merchant_reference": "ord-1042"}
 ```
 
+- Every event, of any type, carries `event_id`, `event_type`, `event_version` and `occurred_at`
+  (UTC, RFC 3339, always with seconds). `event_version` is the version of the type's JSON Schema
+  the event follows, `1` for every type today. The schemas are published with payflow at
+  `/events/v1/<type>.json` (for example `/events/v1/order.completed.json`, which builds on
+  `envelope.json` and `order-event.json`), and are also in the source under
+  `src/main/resources/static/events/`. Ignore fields you don't know: a version only ever gains
+  fields. A change you couldn't ignore comes as a new `event_version` of that type, with its own
+  schema, and CI refuses any other change to a published one.
 - `seq` is the event's place in its order's stream: 0 for `order.created`, one more for each
   later event of that order, refund events included, with no gaps. `state` is the order's state after the event and `previous_state`
   the one before, when the event moved it.
@@ -80,12 +88,13 @@ The types are `order.created`, `order.cancel_requested`, `order.capture_requeste
 event belong to no order and have no `seq`:
 
 - `ping`, which `POST /v1/webhook_endpoints/{id}/ping` sends to that one endpoint whatever its
-  filter: `{"event_id", "event_type": "ping", "merchant_id", "endpoint_id", "created_at"}`. It is
-  tried once.
+  filter: `{"event_id", "event_type": "ping", "event_version", "merchant_id", "endpoint_id",
+  "created_at", "occurred_at"}`. It is tried once.
 - `webhook_endpoint.disabled`, the final notice when payflow disables an endpoint that has failed
-  for three days: `{"event_id", "event_type", "merchant_id", "endpoint_id", "url", "reason",
-  "failing_since", "created_at"}`. It goes once to the failing endpoint itself and, with retries,
-  to the merchant's other enabled endpoints that subscribe to it, which is how you hear about it.
+  for three days: `{"event_id", "event_type", "event_version", "merchant_id", "endpoint_id",
+  "url", "reason", "failing_since", "created_at", "occurred_at"}`. It goes once to the failing
+  endpoint itself and, with retries, to the merchant's other enabled endpoints that subscribe to
+  it, which is how you hear about it.
 
 ## Verifying the signature
 
@@ -113,8 +122,8 @@ secret:     whsec_test-only-docs-example-key
 previous:   whsec_test-only-docs-previous-key
 timestamp:  1794726001
 body:       the example body above, as UTF-8, with no line break at the end
-signature:  t=1794726001,v1=ab8b8405521852ad24407448f55e7e1347cdc08588d851b95bb8ab0d01dffc61
-rotating:   t=1794726001,v1=ab8b8405521852ad24407448f55e7e1347cdc08588d851b95bb8ab0d01dffc61,v1=0c93f1dde7dbeef4bed59cda99db65ff467aff9b82996afda721cdf391ec8683
+signature:  t=1794726001,v1=557008499c19c52fc7e4b352662daa42e232a8fc73cc94c282d507d751504871
+rotating:   t=1794726001,v1=557008499c19c52fc7e4b352662daa42e232a8fc73cc94c282d507d751504871,v1=fdd2b4d1f70abce300f4b3469421fdcb97abfd7d0968c3c7e2f20880649ffa32
 ```
 
 `signature` is what payflow sends with one secret, and `rotating` while `previous` still signs

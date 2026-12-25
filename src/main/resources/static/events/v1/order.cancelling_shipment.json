@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.cancelling_shipment, version 1",
+  "description": "The order moved to CANCELLING_SHIPMENT.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.cancelling_shipment"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "CANCELLING_SHIPMENT"
+    },
+    "previous_state": {
+      "enum": [
+        "PAYMENT_CAPTURED"
+      ]
+    }
+  },
+  "required": [
+    "previous_state"
+  ]
+}

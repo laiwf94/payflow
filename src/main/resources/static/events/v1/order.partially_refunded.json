@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.partially_refunded, version 1",
+  "description": "The order moved to PARTIALLY_REFUNDED. A further partial refund of an order already partly refunded says so with previous_state PARTIALLY_REFUNDED.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.partially_refunded"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "PARTIALLY_REFUNDED"
+    },
+    "previous_state": {
+      "enum": [
+        "COMPLETED",
+        "PARTIALLY_REFUNDED"
+      ]
+    }
+  },
+  "required": [
+    "previous_state"
+  ]
+}

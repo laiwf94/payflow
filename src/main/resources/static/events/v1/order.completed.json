@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.completed, version 1",
+  "description": "The order moved to COMPLETED.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.completed"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "COMPLETED"
+    },
+    "previous_state": {
+      "enum": [
+        "PAYMENT_CAPTURED"
+      ]
+    }
+  },
+  "required": [
+    "previous_state"
+  ]
+}

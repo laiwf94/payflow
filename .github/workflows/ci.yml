@@ -14,6 +14,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The event contract check compares with the parent commit and the last release tag.
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -32,6 +35,10 @@ jobs:
           python3 -m unittest discover -s scripts
           python3 scripts/sbom.py --lockfile gradle.lockfile --jar build/libs/payflow.jar \
             --version 0.0.0-ci --output build/payflow.cdx.json
+      # The event schemas in static/events against the last release's and the parent commit's:
+      # a published type and version may only gain fields (scripts/event_contract.py says why).
+      - name: Event contract
+        run: python3 scripts/event_contract.py
       # The benchmark's summary and comparison tools, on the standard library like the SBOM tool.
       - name: Benchmark tools
         run: python3 -m unittest discover -s bench

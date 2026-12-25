@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order.reversing_payment, version 1",
+  "description": "The order moved to REVERSING_PAYMENT.",
+  "allOf": [
+    {
+      "$ref": "order-event.json#/$defs/event"
+    }
+  ],
+  "properties": {
+    "event_type": {
+      "const": "order.reversing_payment"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "state": {
+      "const": "REVERSING_PAYMENT"
+    },
+    "previous_state": {
+      "enum": [
+        "INVENTORY_RESERVED",
+        "PAYMENT_AUTHORIZED",
+        "CANCELLING_SHIPMENT"
+      ]
+    }
+  },
+  "required": [
+    "previous_state"
+  ]
+}

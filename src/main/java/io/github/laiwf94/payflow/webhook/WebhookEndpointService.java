@@ -1,5 +1,6 @@
 package io.github.laiwf94.payflow.webhook;
 
+import io.github.laiwf94.payflow.outbox.OutboxWriter;
 import io.github.laiwf94.payflow.security.SecretBox;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -313,12 +314,14 @@ public class WebhookEndpointService {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("event_id", eventId);
     payload.put("event_type", WebhookEvents.ENDPOINT_DISABLED);
+    payload.put("event_version", OutboxWriter.EVENT_VERSION);
     payload.put("merchant_id", e.merchantId());
     payload.put("endpoint_id", e.id());
     payload.put("url", e.url());
     payload.put("reason", "failing");
     payload.put("failing_since", e.failingSince().toString());
     payload.put("created_at", now.toString());
+    payload.put("occurred_at", now.toString());
     int notices =
         deliveries.enqueueDisabledNotice(
             e.merchantId(), e.id(), eventId, json.writeValueAsString(payload), now);
