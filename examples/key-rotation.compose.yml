@@ -1,0 +1,30 @@
+# Settings for examples/key-rotation.py, layered over docker-compose.yml with both instances:
+#
+#   docker compose -f docker-compose.yml -f examples/key-rotation.compose.yml --profile pair up -d
+#
+# examples/key-rotation.py redeploys app and app2 with other PAYFLOW_SECRET_KEYS values itself.
+# The keys below are for this demo stack only.
+x-rotation: &rotation
+  # The sealing keys, first seals, all open. Unset, the compose file's single demo key.
+  PAYFLOW_SECRET_KEYS: ${PAYFLOW_SECRET_KEYS:-demo1:6SESHIaAXr92bIP1ZBFECEExYXwpKSed9/vzlyeuzGk=}
+  # Operator "demo-ops" (key pf_demo_ops_0123456789abcdefghijklmnopqrs) creates and revokes
+  # merchant API keys on the management port.
+  PAYFLOW_OPERATOR_KEYS: demo-ops:1d2a58b8ae8ba97c5dd6100bd052cbd4c4f05a06d85ed3a599478b6710c37560
+  # Finished orders move to the archive 30 s after they last changed instead of 30 days, so the
+  # rotation reseals archived rows as well as live ones.
+  PAYFLOW_ARCHIVE_AFTER: 30s
+  PAYFLOW_ARCHIVE_INTERVAL: 5s
+  # A re-encryption pass every 5 s instead of every minute.
+  PAYFLOW_REENCRYPT_INTERVAL: 5s
+  # Webhooks may go to the script's receiver on the Docker host (host.docker.internal).
+  PAYFLOW_WEBHOOK_ALLOWED_NETWORKS: 172.16.0.0/12
+
+services:
+  app:
+    environment: *rotation
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+  app2:
+    environment: *rotation
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

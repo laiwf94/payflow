@@ -2078,6 +2078,52 @@ secret that doesn't open sends nothing, records why on the attempt without count
 the endpoint, and waits; an instance whose ring has the key sends it, signed with the original
 secret, and the tampered one never goes out.
 
+**End to end.** `examples/key-rotation.py` does all of it at once on the compose stack's two
+instances, with a 30 s archive delay and a 5 s re-encryption pass
+(`examples/key-rotation.compose.yml`). It seeds 2,000 orders with an address each and six orders
+of one customer (completed, partly refunded, fully refunded, declined), waits until all 2,006
+are archived, and records their books: each order as the API shows it without its address, and
+its operations at the fake providers. Then, under load (orders created on both instances at 40 a
+second, and seeded orders read back with their addresses checked), it replaces `acme`'s API key
+through the operator API, waits one reload, moves the load to the new key and revokes the old
+one; redeploys both instances in turn with `old,new`; redacts the customer's six archived orders;
+redeploys with `new,old`, waits until nothing in either orders table or the webhook secrets is
+under `old`, and redeploys with `new` alone. A request that finds its instance restarting goes to
+the other one with the same idempotency key. The run on 25 Dec 2026:
+
+- 100 s of load, with six redeploys. Each instance was ready 7-10 s after its new container started. 13,897 requests were
+  answered and none failed: no 401 for either key, no 5xx, and no read that didn't return its
+  address (or, once redacted, only its country). 3,063 orders were created; 1,453 retries went
+  to the other instance while one restarted; 576 were rate limited and sent again.
+- Both instances refused the revoked key 6 s after the revocation (one reload).
+- 13 s after the second redeploy nothing was sealed with the old key. 952 live and 31,935
+  archived addresses (the stack had kept every earlier run's orders) and the endpoint's secret
+  were under the new key, and `payflow_reencrypt_pending` read 0 on both instances.
+  Only stored answers of endpoint creates still hold the old key. They expire in 24 hours, which
+  is why the old key goes a day after it stopped sealing.
+- The books didn't move. All 2,006 seeded orders read the same on both instances except the
+  customer's addresses: 20,126,732 captured and 2,900 refunded (minor units), the same tenders,
+  refunds, shipments and states, and the same operations at the providers. Every order created
+  under load completed with one authorization and one capture for its amount.
+- The six redactions took 659 ms. Afterwards none of the customer's five values was in a
+  data-only `pg_dump` of the whole database (366 MB), in the 3,493 log lines of the five
+  containers, in any message on the broker or in any webhook delivery. Before the redaction the
+  dump held them in `idempotency_keys` (the orders hold them sealed), so the scan can see them.
+  No key the run used or made appears in any log.
+- The endpoint got 12,696 deliveries, six of them `order.redacted`. Every one verified with
+  the secret the endpoint was created with, and the last arrived 79 s after the load stopped.
+
+Two negative controls, each run once:
+- **No overlap.** Redeploying straight to `new,old` without the `old,new` step fails the run on
+  the first read the new instance can't open (500). Meanwhile, the instance that couldn't open
+  the endpoint's secret sent no webhooks.
+- **One order left unredacted.** Its address is still there on both instances, and the run
+  fails on it.
+
+An instance missing a key some value was sealed with shows the same way in production: its
+reads fail as `500 internal`, which `PayflowApiErrors` alerts on once they pass 2% of requests, and its webhook attempts record
+`secret: ...`. That is why no separate alert counts such values.
+
 ## Idempotency keys
 
 Every POST under `/v1` needs an `Idempotency-Key`. The rules are Stripe's: the same key and the

@@ -241,6 +241,10 @@ max by (instance) (hikaricp_connections_pending{application="payflow"})
   [PayflowDatabaseConnectionTimeouts](#payflowdatabaseconnectiontimeouts).
 - `500 internal`: a bug. Each one is logged with its request id and stack trace; search the logs
   for the `request_id` the merchant got in the error body.
+- `500 internal` on reads of orders, right after a deploy that changed `PAYFLOW_SECRET_KEYS`:
+  the instance lacks a key that sealed some addresses (`secret key <id> is not configured` in the
+  log). Put the missing key back in its list as a retired key; nothing was lost. Remove a key
+  only once `payflow_reencrypt_pending` reads 0 everywhere (DESIGN.md, "Rotation").
 - One route only: a recent change to that route. Compare the start of the errors with the last
   deploy.
 

@@ -67,6 +67,29 @@ one reservation and one shipment on the fake providers' ledgers. A request that 
 instance stopping goes to the other one with the same idempotency key. Python 3.10+, standard
 library only; `ORDERS`, `PAGE_LIMIT` and `PAGE_DELAY` change the size and pace.
 
+Redacting a customer and rotating both key sets under load, on the same two instances with the
+settings in `examples/key-rotation.compose.yml` (an operator key, a 30 s archive delay and a 5 s
+re-encryption pass):
+
+```console
+$ docker compose -f docker-compose.yml -f examples/key-rotation.compose.yml --profile pair up -d --build
+$ ./examples/key-rotation.py
+```
+
+This seeds 2,000 orders, each with its own address, and six orders of one customer (completed,
+partly refunded, fully refunded and declined), waits until all are archived and records their
+books. Then, while orders keep arriving on both instances and seeded orders are read back, it
+replaces `acme`'s API key through the operator API and revokes the old one, redeploys both
+instances one at a time with `PAYFLOW_SECRET_KEYS` `demo1,demo2`, redacts the customer, redeploys
+with `demo2,demo1`, waits for nothing to be sealed with `demo1`, and redeploys with `demo2` alone.
+It fails if any request failed, if the revoked key still opens either instance, if any seeded
+order's amounts, tenders, refunds, shipment or provider operations changed, if any order made
+under load didn't complete with one authorization and one capture, if any of the customer's
+values is left in any table (a `pg_dump` of the whole database), container log, broker message
+or webhook delivery, if any key the run used is logged, or if any webhook delivery fails its
+signature check. The next run rotates back from `demo2` to `demo1`. `SEED` and `LIVE_RATE`
+change the size and pace.
+
 Holds that run out, with the stack from `docker compose up -d --build`:
 
 ```console
@@ -342,6 +365,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 | Idempotency | Replays, replayed errors, reuse with another body or path, 20 concurrent duplicates creating one order, takeover of an abandoned key, rollback and release on a 5xx. A taken `merchant_reference` is a 409 that replays with its own key, and 20 concurrent creates with one reference make one order. |
 | API | Every endpoint and error code over real HTTP, and a validation matrix: zero, negative, bounds and bounds+1, wrong types, decimals, strings for numbers, 5,000-character fields, emoji, RTL and CJK text, script tags, control characters, unknown currencies and countries, oversized and chunked bodies, and tenders that don't add up, are in another currency, number 0 or 17, or come with a `payment_method`. A split order over HTTP captures each tender, and a decline on the second voids the first. |
 | Listing | jqwik pages through two merchants' orders with random filters and page sizes while orders keep arriving, many tied on `created_at`, and every page boundary goes through a signed cursor: no order is repeated, none that existed when paging began is skipped, and the order is strictly newest first. Over HTTP, two threads insert while 300 orders are paged; a flipped bit, another merchant's cursor or changed filters is a 400. |
+| Redaction and rotation under load | Outside the gate, against the compose stack: `examples/key-rotation.py` replaces and revokes a merchant's API key, redeploys two instances three times to rotate the sealing key (`old,new`, `new,old`, `new`) and redacts a customer's archived orders, all under load, then checks that no request failed, the books and provider ledgers are unchanged, the customer's values are in no table, log, broker message or webhook, no key was logged, and every webhook verified with the endpoint's first secret. |
 | Rolling restart | Outside the gate, against the compose stack: `examples/rolling-restart.py` pages 10,000 orders of two merchants across two instances while each is stopped with `SIGTERM` and started again under load, and checks every listing and every provider ledger. |
 | Holds end to end | Outside the gate, against the compose stack: `examples/holds.sh` kills the service with `SIGKILL` inside three unpaid orders' 5 s reservation window and checks that the next instance cancels each once, no earlier than due, with its stock released; then a manual-capture order is re-authorized once before its 20 s hold lapses and captured after the first expiry, with exactly `authorize`, `reauthorize` and `capture` on the provider's ledger. |
 | Webhook endpoints | Over HTTP: the secret is in the `201` and nowhere else, neither in any read nor in the database (the endpoint's row and the stored idempotent answer are scanned for it), yet it opens again to sign; a retry replays the same endpoint and secret; changes, deletion, merchant isolation, and ten racing creates against twelve endpoints make exactly four. Raw SQL can't store a bad state, URL, event filter, secret, delivery schedule or attempt. Every bit of a sealed secret is covered by its tag, and a secret moved to another row doesn't open. Loopback, private, metadata, CGNAT, IPv4-mapped and other non-public hosts are refused at registration and on update. |
@@ -485,6 +509,8 @@ src/main/java/io/github/laiwf94/payflow/
 src/main/resources/db/migration   Flyway migrations
 examples/demo.sh                  failure and split-tender scenarios against docker compose
 examples/rolling-restart.py       10,000 orders paged across two instances while both restart
+examples/key-rotation.py          a customer redacted and both key sets rotated under load, books unchanged
+examples/key-rotation.compose.yml the settings key-rotation.py runs with
 examples/holds.sh                 hold expiry across a kill, and re-authorization, against docker compose
 examples/holds.compose.yml        the short hold windows holds.sh runs with
 bench/                            k6 scripts (steady load, and per-merchant noisy load),

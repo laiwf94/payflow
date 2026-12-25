@@ -25,6 +25,18 @@ notes on GitHub link here.
 
 ### Added
 
+- `examples/key-rotation.py` (#31), outside the gate. On the compose stack's two instances it
+  rotates a merchant's API key and the sealing key, and redacts a customer's archived orders, all
+  under load. It then checks that:
+  - no request failed;
+  - the books and provider ledgers didn't change;
+  - none of the customer's values is left in any table, container log, broker message or
+    webhook delivery;
+  - no key was logged;
+  - every webhook verified with the endpoint's first secret.
+
+  `examples/key-rotation.compose.yml` holds the settings it runs with: an operator key, a 30 s
+  archive delay and a 5 s re-encryption pass. DESIGN.md has the numbers from a run.
 - Log scan (#31): the whole test suite fails if any log line, from the test JVM or a payflow
   process a test starts, holds a personal value from an order's address or key material (a
   configured or generated API key, webhook secret, sealing key or sealed value). Findings are
