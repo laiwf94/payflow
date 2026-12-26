@@ -25,6 +25,13 @@ notes on GitHub link here.
 
 ### Added
 
+- Event replays (#32). `POST :8081/ops/event-replays` sends the order events of a time range again
+  into a topic of the operator's choosing (never the live ones), in order per order, at a rate
+  limit, from the outbox's sent events. The replay window is `payflow.outbox.retention`. A
+  replay's cursor survives a crash, a takeover by another instance, a pause and a restart, and
+  can seed a new replay with `after`. Running and paused replays keep the outbox days they
+  cover. New settings are under `payflow.replay.*`, and there is a new metric,
+  `payflow_outbox_replayed_total`.
 - A versioned event contract (#32). Every event type has a JSON Schema in
   `static/events/v1/`, served at `/events/v1/<type>.json`, and every event carries
   `event_version` (1). Pings and `webhook_endpoint.disabled` notices also carry `occurred_at`.

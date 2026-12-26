@@ -5,6 +5,7 @@ import io.github.laiwf94.payflow.ops.OperatorActionLog;
 import io.github.laiwf94.payflow.ops.OperatorActions;
 import io.github.laiwf94.payflow.ops.OpsProperties;
 import io.github.laiwf94.payflow.order.OrderRepository;
+import io.github.laiwf94.payflow.outbox.EventReplays;
 import io.github.laiwf94.payflow.security.ApiKeyStore;
 import io.github.laiwf94.payflow.security.ApiKeys;
 import io.github.laiwf94.payflow.security.MerchantKeys;
@@ -67,5 +68,10 @@ public class OpsContextConfiguration {
   OpsApiKeyController opsApiKeyController(
       ApiKeyStore store, MerchantKeys keys, ObjectMapper json, Clock clock) {
     return new OpsApiKeyController(store, keys, json, clock);
+  }
+
+  @Bean
+  OpsReplayController opsReplayController(EventReplays replays, ObjectMapper json, Clock clock) {
+    return new OpsReplayController(replays, json, clock);
   }
 }

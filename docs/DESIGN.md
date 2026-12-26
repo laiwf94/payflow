@@ -1335,6 +1335,52 @@ suite ran and one is missing. `EventSchemasTest` checks that the schemas name ex
 payflow writes, that the example in docs/webhooks.md is valid, and that the validator rejects
 what it should.
 
+### Replaying sent events
+
+A consumer that is new, or that lost its state, needs the events it missed. Kafka's own retention
+can't be relied on for that, and nobody should replay a range by resetting the live topic's
+consumer offsets, which every consumer of the topic would then see. payflow already keeps every
+sent event in the outbox for `payflow.outbox.retention` (7 days), so that is the replay window,
+and an operator replays from there: `POST :8081/ops/event-replays` with a topic, a range of event
+times `[from, to)`, a rate and a reason. The replay goes to a topic of its own, never the live
+order topic or the operator topic, and only order events are replayed. The topic is created on
+first use with the order topic's partitions; an existing topic is left as it is, because adding
+partitions would move keys under its consumers.
+
+`EventReplayer` works a replay in outbox id order, which is the order each order's events were
+written in, keyed by order id like the live stream, with the live stream's headers plus
+`replay-id`. A batch is about a tenth of a second's worth at the replay's rate (at most 500
+events), and a batch of `n` events takes at least `n / rate` seconds, so a replay can't run ahead
+of its rate over any stretch longer than one batch. Once Kafka has acknowledged a whole batch the
+replay's `cursor_id` moves past it, fenced on the lease the replayer claimed the replay with.
+
+- **Resumable.** A replayer that dies leaves the replay leased until the lease (30 s, renewed
+  every batch) runs out; another instance then claims it and goes on from the cursor. The batch
+  that was in flight is sent again, so a replay is at least once, like the live stream, and
+  consumers deduplicate by `event-id`. A stopping instance hands its replay back at once. A
+  replayer checks its lease before it sends, so one that was taken over sends nothing more. An
+  operator can pause a replay, resume it from its cursor, cancel it, or start a new one with
+  `after` set to an old one's cursor.
+- **Never ahead of the live stream.** A replay stops in front of the first event in its range
+  that the relay hasn't published yet, and waits for it. It doesn't read its range until
+  `payflow.replay.settle` (a minute) after the range's end, so every transaction that wrote an
+  event dated inside the range has committed and nothing with a lower id can turn up behind the
+  cursor.
+- **The window holds while a replay needs it.** Partition maintenance keeps any day that a running
+  or paused replay covers, even past retention, and the default partition's cleanup keeps such
+  rows too; a cancelled or completed replay lets them go. A new replay must start at least an
+  hour inside the window (`422 outside_replay_window` otherwise). Maintenance drops a day by the
+  database's clock, and the hour keeps a replay that an instance with a slow clock just accepted
+  clear of a day being dropped.
+
+Each replay row records who asked, why, the request id, and who last paused, resumed or cancelled
+it. `payflow_outbox_replayed_total` counts the events sent. `EventReplayTest` covers each of these
+cases against Postgres and Redpanda: the range, the per-order order, the headers, the stop in
+front of an unpublished event, the wait for the range to settle, a replayer killed after Kafka
+acknowledged a batch and taken over with nothing missed, pause and resume, cancel, a stopping
+instance handing its replay back, and the pace. At 100 events a second, 300 events take 3.0 s or
+more, and the same range at 3,000 a second takes under 2 s.
+
 ### Daily partitions
 
 The outbox is partitioned by day of `created_at` (UTC), and published events leave when their day

@@ -19,7 +19,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *     meanwhile
  * @param retention how long published events are kept: a day's partition is dropped once its end is
  *     this old and every event in it is published, and rows in the default partition are deleted at
- *     this age
+ *     this age, unless an unfinished event replay still covers them. It is also the replay window:
+ *     a replay may start up to this long ago, less {@link EventReplays#WINDOW_MARGIN}
  * @param partitionsAhead days after today to keep partitions created for
  * @param partitionLockTimeout how long partition maintenance waits for a table lock before giving
  *     up until its next round; writers queued behind it wait no longer than this

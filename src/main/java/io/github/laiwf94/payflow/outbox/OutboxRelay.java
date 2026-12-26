@@ -272,14 +272,20 @@ public class OutboxRelay implements SmartLifecycle {
 
   /**
    * Deletes published events older than the retention from the default partition, a bounded batch
-   * at a time. Dated partitions aren't touched: they are dropped whole by {@link OutboxPartitions}.
+   * at a time, except those an unfinished event replay still covers. Dated partitions aren't
+   * touched: they are dropped whole by {@link OutboxPartitions}.
    */
   public int cleanup() {
     return jdbc.sql(
             """
             DELETE FROM outbox_default WHERE id IN (
-                SELECT id FROM outbox_default WHERE published_at < :cutoff
-                ORDER BY published_at LIMIT 10000)
+                SELECT d.id FROM outbox_default d
+                WHERE d.published_at < :cutoff
+                  AND NOT EXISTS (
+                      SELECT 1 FROM event_replays r
+                      WHERE r.state IN ('running', 'paused')
+                        AND d.created_at >= r.from_at AND d.created_at < r.to_at)
+                ORDER BY d.published_at LIMIT 10000)
             """)
         .param("cutoff", clock.instant().minus(props.retention()).atOffset(ZoneOffset.UTC))
         .update();

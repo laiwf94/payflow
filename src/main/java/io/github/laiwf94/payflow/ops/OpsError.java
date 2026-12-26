@@ -23,6 +23,9 @@ public enum OpsError {
   /** No API key has that id. */
   API_KEY_NOT_FOUND(404),
 
+  /** No event replay has that id. */
+  EVENT_REPLAY_NOT_FOUND(404),
+
   /** No operation at that path and method. */
   NOT_FOUND(404),
 
@@ -36,7 +39,13 @@ public enum OpsError {
   NOT_RETRYABLE(409),
 
   /** The order is finished or already compensating, so it can't be resolved. */
-  NOT_RESOLVABLE(409);
+  NOT_RESOLVABLE(409),
+
+  /** The event replay isn't in a state the action applies to, such as resuming a running one. */
+  EVENT_REPLAY_STATE(409),
+
+  /** The replay starts before the oldest events still kept ({@code payflow.outbox.retention}). */
+  OUTSIDE_REPLAY_WINDOW(422);
 
   private final int status;
 

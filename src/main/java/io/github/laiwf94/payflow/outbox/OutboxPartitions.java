@@ -77,8 +77,12 @@ public class OutboxPartitions {
     }
   }
 
-  /** What one round did: partitions created, dropped, and kept because they still hold work. */
-  public record Result(List<String> created, List<String> dropped, List<String> kept) {}
+  /**
+   * What one round did: partitions created, dropped, kept because they still hold unpublished
+   * events, and kept because an unfinished event replay still covers them.
+   */
+  public record Result(
+      List<String> created, List<String> dropped, List<String> kept, List<String> replaying) {}
 
   private final JdbcClient jdbc;
   private final TransactionTemplate tx;
@@ -136,10 +140,16 @@ public class OutboxPartitions {
       }
     }
     Instant cutoff = now.minus(props.retention());
+    List<Instant[]> replays = unfinishedReplays();
     List<String> dropped = new ArrayList<>();
     List<String> kept = new ArrayList<>();
+    List<String> replaying = new ArrayList<>();
     for (Partition p : existing) {
       if (p.to() != null && !p.to().isAfter(cutoff)) {
+        if (replays.stream().anyMatch(r -> p.overlaps(r[0], r[1]))) {
+          replaying.add(p.name());
+          continue;
+        }
         Drop outcome = drop(p.name());
         if (outcome == Drop.DROPPED) {
           dropped.add(p.name());
@@ -154,7 +164,26 @@ public class OutboxPartitions {
     if (!kept.isEmpty()) {
       log.warn("outbox partitions past retention still hold unpublished events: {}", kept);
     }
-    return new Result(List.copyOf(created), List.copyOf(dropped), List.copyOf(kept));
+    if (!replaying.isEmpty()) {
+      log.info("outbox partitions past retention kept for unfinished event replays: {}", replaying);
+    }
+    return new Result(
+        List.copyOf(created), List.copyOf(dropped), List.copyOf(kept), List.copyOf(replaying));
+  }
+
+  /**
+   * The {@code [from, to)} ranges of running and paused event replays: their events must stay until
+   * the replay completes or is cancelled, however old they get.
+   */
+  private List<Instant[]> unfinishedReplays() {
+    return jdbc.sql("SELECT from_at, to_at FROM event_replays WHERE state IN ('running', 'paused')")
+        .query(
+            (rs, i) ->
+                new Instant[] {
+                  rs.getObject(1, OffsetDateTime.class).toInstant(),
+                  rs.getObject(2, OffsetDateTime.class).toInstant()
+                })
+        .list();
   }
 
   /**

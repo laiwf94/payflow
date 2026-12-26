@@ -162,6 +162,53 @@ class OutboxPartitionsTest {
   }
 
   @Test
+  void aDayPastRetentionIsKeptWhileAnUnfinishedReplayCoversItAndDroppedOnceItIsDone() {
+    LocalDate old = today.minusDays(20);
+    String name = OutboxPartitions.name(old);
+    EventReplayStore replays = new EventReplayStore(jdbc);
+    Instant from = OutboxPartitions.start(old).plusSeconds(3600);
+    // Created with the replay, under maintenance's own lock, so no background round sees the day
+    // without the replay that keeps it.
+    EventReplayStore.Replay replay =
+        tx.execute(
+            s -> {
+              jdbc.sql("SELECT 1 FROM pg_advisory_xact_lock(:k)")
+                  .param("k", OutboxPartitions.LOCK_KEY)
+                  .query(Integer.class)
+                  .single();
+              assertThat(partitions.create(old)).isTrue();
+              insert(from.plusSeconds(60), true);
+              return replays.create(
+                  new EventReplayStore.NewReplay(
+                      "rebuild", from, from.plusSeconds(600), 10, 0, "ops", "old day", null),
+                  Instant.now());
+            });
+    OutboxPartitions.Result kept = partitions.maintain();
+    assertThat(kept.replaying()).contains(name);
+    assertThat(kept.dropped()).doesNotContain(name);
+    assertThat(names()).contains(name);
+
+    // Paused still keeps it: resuming goes on from the cursor and must find the events.
+    replays.transition(
+        replay.id(),
+        Set.of(EventReplayStore.State.RUNNING),
+        EventReplayStore.State.PAUSED,
+        "ops",
+        Instant.now());
+    assertThat(partitions.maintain().replaying()).contains(name);
+
+    replays.transition(
+        replay.id(),
+        Set.of(EventReplayStore.State.PAUSED),
+        EventReplayStore.State.CANCELLED,
+        "ops",
+        Instant.now());
+    OutboxPartitions.Result done = partitions.maintain();
+    assertThat(done.replaying()).doesNotContain(name);
+    assertThat(names()).doesNotContain(name);
+  }
+
+  @Test
   void aDayTheDefaultPartitionAlreadyHoldsIsLeftThere() {
     LocalDate day = today.plusDays(40);
     insert(OutboxPartitions.start(day).plusSeconds(3600), false);
