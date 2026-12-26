@@ -25,6 +25,15 @@ notes on GitHub link here.
 
 ### Added
 
+- A relay that streams the outbox from the write-ahead log (#32), with
+  `payflow.outbox.relay.mode=wal`: a logical replication slot read with PostgreSQL's built-in
+  `pgoutput`, no outbox row updated, each order's events in sequence, the position confirmed only
+  after Kafka acknowledges, one instance at a time under an advisory lock. Needs
+  `wal_level=logical` and a role with `REPLICATION`; the compose stack's Postgres now runs with
+  `wal_level=logical`. Migration V53 adds the publication `payflow_outbox` and the table
+  `outbox_wal_slots`; new metrics `payflow_outbox_wal_lag_seconds` and
+  `payflow_outbox_wal_lag_bytes`. Polling stays the default: the backlog gauges, partition drops
+  and replays don't yet know what the WAL relay has published.
 - Event replays (#32). `POST :8081/ops/event-replays` sends the order events of a time range again
   into a topic of the operator's choosing (never the live ones), in order per order, at a rate
   limit, from the outbox's sent events. The replay window is `payflow.outbox.retention`. A

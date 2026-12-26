@@ -38,7 +38,8 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     runtimeOnly("io.micrometer:micrometer-registry-prometheus")
     implementation("org.flywaydb:flyway-database-postgresql")
-    runtimeOnly("org.postgresql:postgresql")
+    // The WAL relay streams through the driver's replication API.
+    implementation("org.postgresql:postgresql")
 
     // Security patches newer than the ones Spring Boot 4.1.1 manages. Each is a patch release of
     // the line Boot already uses; osv-scanner in CI fails if one of these falls behind again.

@@ -120,7 +120,7 @@ class OutboxRelayTest {
     return o;
   }
 
-  private static Order withVersion(Order o, long v) {
+  static Order withVersion(Order o, long v) {
     return new Order(
         o.id(),
         o.merchantId(),

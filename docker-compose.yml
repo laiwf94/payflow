@@ -5,6 +5,8 @@ name: payflow
 services:
   postgres:
     image: postgres:17.10-alpine
+    # Logical decoding, so the WAL relay (PAYFLOW_OUTBOX_RELAY_MODE=wal) can stream the outbox.
+    command: ["postgres", "-c", "wal_level=logical"]
     environment:
       POSTGRES_DB: payflow
       POSTGRES_USER: payflow

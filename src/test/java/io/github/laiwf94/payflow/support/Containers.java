@@ -12,8 +12,18 @@ public final class Containers {
           .withDatabaseName("payflow")
           .withUsername("payflow")
           .withPassword("payflow")
-          // Every cached Spring test context keeps its own pool.
-          .withCommand("postgres", "-c", "max_connections=300")
+          // Every cached Spring test context keeps its own pool. The WAL relay's tests stream
+          // logical replication slots.
+          .withCommand(
+              "postgres",
+              "-c",
+              "max_connections=300",
+              "-c",
+              "wal_level=logical",
+              "-c",
+              "max_replication_slots=20",
+              "-c",
+              "max_wal_senders=20")
           .withSharedMemorySize(512L * 1024 * 1024);
 
   public static final RedpandaContainer REDPANDA =

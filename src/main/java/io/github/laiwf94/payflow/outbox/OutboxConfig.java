@@ -6,6 +6,7 @@ import java.time.Clock;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -13,9 +14,13 @@ import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Wires the outbox relay and event replays, and declares the order and operator event topics. */
+/** Wires the outbox relays and event replays, and declares the order and operator event topics. */
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties({OutboxProperties.class, ReplayProperties.class})
+@EnableConfigurationProperties({
+  OutboxProperties.class,
+  ReplayProperties.class,
+  WalRelayProperties.class
+})
 public class OutboxConfig {
 
   @Bean
@@ -40,6 +45,7 @@ public class OutboxConfig {
       TransactionTemplate tx,
       KafkaTemplate<String, String> kafka,
       OutboxProperties props,
+      WalRelayProperties relay,
       OutboxPartitions partitions,
       OutboxSignal signal,
       Clock clock,
@@ -53,6 +59,33 @@ public class OutboxConfig {
         props,
         partitions,
         signal,
+        clock,
+        crash.getIfAvailable(() -> CrashPoints.NONE),
+        listener.getIfAvailable(() -> RelayListener.NONE),
+        relay.mode() == WalRelayProperties.Mode.POLLING,
+        meters);
+  }
+
+  /** Streams the outbox from the write-ahead log when the relay mode is {@code wal}. */
+  @Bean
+  WalRelay walRelay(
+      JdbcConnectionDetails db,
+      TransactionTemplate tx,
+      KafkaTemplate<String, String> kafka,
+      OutboxProperties outbox,
+      WalRelayProperties props,
+      OutboxRelay polling,
+      Clock clock,
+      ObjectProvider<CrashPoints> crash,
+      ObjectProvider<RelayListener> listener,
+      MeterRegistry meters) {
+    return new WalRelay(
+        WalConnections.of(db.getJdbcUrl(), db.getUsername(), db.getPassword()),
+        tx,
+        kafka,
+        outbox,
+        props,
+        polling::relayOnce,
         clock,
         crash.getIfAvailable(() -> CrashPoints.NONE),
         listener.getIfAvailable(() -> RelayListener.NONE),

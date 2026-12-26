@@ -1431,6 +1431,63 @@ today's events until midnight and is then dropped like any other day.
 `OutboxPartitionMigrationTest` runs V38 and V39 on an outbox that an older release left with
 events in it.
 
+### Streaming from the write-ahead log
+
+The polling relay pays for every event twice: the insert, and an `UPDATE` that marks it published
+and leaves a dead row version behind. With `payflow.outbox.relay.mode=wal`, `WalRelay` publishes
+instead and the outbox is only ever inserted into. It reads a logical replication slot through
+pgjdbc's replication API with PostgreSQL's built-in `pgoutput` plugin, so it needs no new
+dependency and no extension. Migration V53 creates the publication `payflow_outbox`: inserts into
+`outbox` only, published under the parent table's name (`publish_via_partition_root`), so the
+daily partitions need no change to it and its updates, deletes, drops and truncates never reach
+the stream. The slot is created by the relay on first use, which needs `wal_level=logical`
+(the compose stack sets it) and a database role with `REPLICATION`. The polling relay's loop
+keeps running in this mode, for the backlog gauges, cleanup and partition maintenance only.
+
+The server sends each transaction whole, after it commits, in commit order. Each event of an
+order takes the order's next version, under the order's row lock, so the transaction that writes
+an order's next event starts after the one before it committed: commit order is each order's
+sequence order, and one producer sending in that order, keyed by order id, keeps it in Kafka.
+`PgOutput` decodes the handful of message types this needs (begin, commit, relation, insert) and
+passes over the rest. The relation message names the columns, so the relay finds them by name
+and a later added column changes nothing.
+
+Events go out in batches of whole transactions: everything the server has sent so far, or 500
+events, whichever comes first. Once Kafka acknowledges every event of a batch and the
+`RelayListener` has written the webhook deliveries in a transaction of its own (they are
+`ON CONFLICT DO NOTHING`, so a repeat adds nothing), the relay confirms the end of the batch's
+last commit to the server and the slot keeps that position across restarts. A relay that dies
+before confirming starts again from the last confirmed position and sends the batch again: at
+least once, as with polling. When nothing of the outbox is in flight, it also confirms what the
+server last sent, so the slot doesn't hold back the log of unrelated writes.
+
+Only one instance streams. It holds a session advisory lock (`walrelay` in ASCII) on a connection
+of its own, the fence, and the others wait for it, trying every second. Before each batch is sent
+and again before it is confirmed, and every second while idle, the leader checks the fence; if
+that session is gone its lock is free for another instance, so the leader ends its stream at once
+by closing the replication connection. A slot can only be streamed by one session anyway; the
+lock keeps the instances from racing for it.
+
+Events committed before the slot existed are not in its stream. So when the relay creates the
+slot it first publishes everything still unpublished the polling way, then records that in
+`outbox_wal_slots`; a relay that dies first drains again on its next start. During a rolling
+switch from polling, instances still polling may publish an event the stream publishes too:
+each path sends an order's events in sequence, so the first copy of each event a consumer sees is
+still in order, and it drops the second by event id.
+
+`payflow_outbox_wal_lag_seconds` is how long ago the oldest transaction received but not yet
+confirmed committed; `payflow_outbox_wal_lag_bytes` is the log the slot holds back, read from
+`pg_replication_slots` by the leader and by every standby. `WalRelayTest` covers 40 orders
+written by four threads at once arriving in sequence with no outbox row updated, a restart that
+sends each event exactly once, a crash between Kafka's acknowledgement and the confirmation
+(duplicates, no gaps), a standby taking over, a killed fence connection, the drain, the listener
+and operator topic, and Kafka down (nothing confirmed, both lags showing).
+
+Not yet done: in this mode `published_at` stays empty, so the backlog gauges, the partitions'
+"all published" check, default-partition cleanup and replays' check for unsent events still read
+it and see nothing published. Until they use the slot's confirmed position instead, `wal` is for
+trying out, not for production.
+
 ## The consumer side
 
 The order timeline (`GET /v1/orders/{id}/events`) is built by a Kafka consumer, as any downstream

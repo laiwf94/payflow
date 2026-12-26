@@ -107,7 +107,7 @@ public class OutboxRelay implements SmartLifecycle {
       String type,
       String payload,
       String correlationId,
-      String traceparent,
+      @Nullable String traceparent,
       Instant createdAt) {}
 
   private final JdbcClient jdbc;
@@ -119,6 +119,7 @@ public class OutboxRelay implements SmartLifecycle {
   private final Clock clock;
   private final CrashPoints crash;
   private final RelayListener listener;
+  private final boolean publishes;
   private final Counter published;
   private final AtomicLong pending = new AtomicLong();
   private final AtomicLong oldestAgeSeconds = new AtomicLong();
@@ -140,6 +141,25 @@ public class OutboxRelay implements SmartLifecycle {
       CrashPoints crash,
       RelayListener listener,
       MeterRegistry meters) {
+    this(jdbc, tx, kafka, props, partitions, signal, clock, crash, listener, true, meters);
+  }
+
+  /**
+   * @param publishes whether the background loop publishes; when {@link WalRelay} publishes
+   *     instead, the loop only keeps the outbox: the backlog gauges, cleanup and partitions
+   */
+  public OutboxRelay(
+      JdbcClient jdbc,
+      TransactionTemplate tx,
+      KafkaTemplate<String, String> kafka,
+      OutboxProperties props,
+      OutboxPartitions partitions,
+      OutboxSignal signal,
+      Clock clock,
+      CrashPoints crash,
+      RelayListener listener,
+      boolean publishes,
+      MeterRegistry meters) {
     this.jdbc = jdbc;
     this.tx = tx;
     this.kafka = kafka;
@@ -149,6 +169,7 @@ public class OutboxRelay implements SmartLifecycle {
     this.clock = clock;
     this.crash = crash;
     this.listener = listener;
+    this.publishes = publishes;
     this.published = meters.counter("payflow.outbox.published");
     // Read by the scrape; refreshed by the relay loop so a scrape never queries the database.
     Gauge.builder("payflow.outbox.pending", pending, AtomicLong::get)
@@ -162,7 +183,32 @@ public class OutboxRelay implements SmartLifecycle {
 
   /** Operator events go to a topic of their own; every other event is about an order. */
   String topic(String eventType) {
+    return topic(props, eventType);
+  }
+
+  /** Operator events go to a topic of their own; every other event is about an order. */
+  static String topic(OutboxProperties props, String eventType) {
     return OutboxWriter.isOps(eventType) ? props.opsTopic() : props.topic();
+  }
+
+  /** One outbox event as a record of the live stream, keyed by its aggregate's id. */
+  static ProducerRecord<String, String> record(
+      String topic,
+      UUID aggregateId,
+      String payload,
+      UUID eventId,
+      String type,
+      String correlationId,
+      @Nullable String traceparent) {
+    ProducerRecord<String, String> record =
+        new ProducerRecord<>(topic, aggregateId.toString(), payload);
+    record.headers().add(HEADER_EVENT_ID, bytes(eventId.toString()));
+    record.headers().add(HEADER_EVENT_TYPE, bytes(type));
+    record.headers().add(HEADER_CORRELATION_ID, bytes(correlationId));
+    if (traceparent != null) {
+      record.headers().add(TraceContext.HEADER, bytes(traceparent));
+    }
+    return record;
   }
 
   /** Publishes one batch. Returns the number of events published. */
@@ -201,15 +247,16 @@ public class OutboxRelay implements SmartLifecycle {
             .list();
     List<CompletableFuture<?>> sends = new ArrayList<>(rows.size());
     for (Row r : rows) {
-      ProducerRecord<String, String> record =
-          new ProducerRecord<>(topic(r.type()), r.aggregateId().toString(), r.payload());
-      record.headers().add(HEADER_EVENT_ID, bytes(r.eventId().toString()));
-      record.headers().add(HEADER_EVENT_TYPE, bytes(r.type()));
-      record.headers().add(HEADER_CORRELATION_ID, bytes(r.correlationId()));
-      if (r.traceparent() != null) {
-        record.headers().add(TraceContext.HEADER, bytes(r.traceparent()));
-      }
-      sends.add(kafka.send(record));
+      sends.add(
+          kafka.send(
+              record(
+                  topic(r.type()),
+                  r.aggregateId(),
+                  r.payload(),
+                  r.eventId(),
+                  r.type(),
+                  r.correlationId(),
+                  r.traceparent())));
     }
     try {
       CompletableFuture.allOf(sends.toArray(CompletableFuture[]::new))
@@ -294,7 +341,7 @@ public class OutboxRelay implements SmartLifecycle {
   private void loop() {
     while (running) {
       try {
-        int n = relayOnce();
+        int n = publishes ? relayOnce() : 0;
         Instant now = clock.instant();
         if (now.isAfter(lastBacklog.plusSeconds(5))) {
           lastBacklog = now;
@@ -309,7 +356,8 @@ public class OutboxRelay implements SmartLifecycle {
           partitions.maintain();
         }
         if (n == 0) {
-          signal.await(props.pollInterval());
+          // Without publishing, only the housekeeping above is left, and it runs every 5 s at most.
+          signal.await(publishes ? props.pollInterval() : Duration.ofSeconds(1));
         }
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
