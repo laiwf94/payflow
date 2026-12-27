@@ -29,6 +29,9 @@ METRICS: list[tuple[str, str, str, bool]] = [
     ("saga_p50_ms", "saga p50", " ms", False),
     ("saga_p99_ms", "saga p99", " ms", False),
     ("commits_per_order", "commits/order", "", False),
+    # Since the relay-mode comparison; a result from before has none and shows "-".
+    ("outbox_updates_per_order", "outbox upd/order", "", False),
+    ("wal_kb_per_order", "WAL kB/order", "", False),
 ]
 
 
@@ -103,6 +106,8 @@ def describe(env: dict[str, Any]) -> str:
         f"{settings.get('warmup', '?')} at {settings.get('warmup_rate', '?')}/s; pool "
         f"{settings.get('db_pool', '?')}, synchronous_commit {settings.get('synchronous_commit', '?')}"
         + (", Postgres on tmpfs" if settings.get("pg_tmpfs") else "")
+        + (f", wal_level {settings['wal_level']}" if settings.get("wal_level") else "")
+        + (f"; relay {settings['relay_mode']}" if settings.get("relay_mode") else "")
         + (f"; idle {env['idle_commits_per_s']} commits/s" if "idle_commits_per_s" in env else ""),
     ]
     return "\n".join(lines)

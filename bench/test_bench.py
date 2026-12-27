@@ -82,6 +82,26 @@ class SummarizeTest(unittest.TestCase):
         self.assertIn("12.0 ±0%", line)
         self.assertIn("2 API errors; 1 unfinished", line)
 
+    def test_relay_mode_and_its_costs_are_shown(self):
+        env = dict(ENV, settings=dict(ENV["settings"], relay_mode="wal", wal_level="logical"))
+        res = result(env, [run(100, 1, outbox_updates_per_order=0.0, wal_kb_per_order=9.5),
+                           run(100, 2, outbox_updates_per_order=0.0, wal_kb_per_order=10.5)])
+        self.assertEqual(res["summary"]["100"]["wal_kb_per_order"]["median"], 10.0)
+        text = summarize.table(res)
+        self.assertIn("wal_level logical; relay wal", text)
+        self.assertIn("outbox upd/order", text)
+        line = next(l for l in text.splitlines() if l.startswith("100/s"))
+        self.assertEqual(line.split()[-4:], ["0.00", "±0%", "10.0", "±10%"])
+
+    def test_a_result_from_before_the_relay_costs_has_none_and_compares_without_a_verdict(self):
+        old = result(ENV, [run(100, 1), run(100, 2)])
+        self.assertIsNone(old["summary"]["100"]["wal_kb_per_order"])
+        self.assertNotIn("relay", summarize.describe(ENV))
+        new = result(ENV, [run(100, 1, outbox_updates_per_order=6.0, wal_kb_per_order=12.0)])
+        rows = compare.compare(old, new)
+        wal = next(r for r in rows if r["metric"] == "wal_kb_per_order")
+        self.assertEqual((wal["verdict"], wal["change_pct"]), ("", None))
+
     def test_cli_writes_and_rereads_a_result(self):
         with tempfile.TemporaryDirectory() as d:
             env_path, runs_path, out = (os.path.join(d, n) for n in ("env.json", "runs.jsonl", "result.json"))
