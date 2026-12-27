@@ -75,7 +75,7 @@ class EventReplayTest {
   void setUp() {
     Db.truncateAll(jdbc);
     live = "test-live-" + UUID.randomUUID();
-    store = new EventReplayStore(jdbc);
+    store = new EventReplayStore(jdbc, new OutboxSent(jdbc, "payflow_outbox"));
   }
 
   private OutboxProperties outbox() {
@@ -124,11 +124,12 @@ class EventReplayTest {
         tx,
         kafka,
         outbox(),
-        new OutboxPartitions(jdbc, tx, outbox()),
+        new OutboxPartitions(jdbc, tx, outbox(), new OutboxSent(jdbc, "payflow_outbox")),
         signal,
         on,
         CrashPoints.NONE,
         RelayListener.NONE,
+        new OutboxSent(jdbc, "payflow_outbox"),
         new SimpleMeterRegistry());
   }
 

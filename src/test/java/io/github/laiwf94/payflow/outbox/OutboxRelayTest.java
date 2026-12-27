@@ -101,11 +101,12 @@ class OutboxRelayTest {
         tx,
         kafka,
         props(),
-        new OutboxPartitions(jdbc, tx, props()),
+        new OutboxPartitions(jdbc, tx, props(), new OutboxSent(jdbc, "payflow_outbox")),
         signal,
         clock,
         crash,
         RelayListener.NONE,
+        new OutboxSent(jdbc, "payflow_outbox"),
         new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
   }
 
@@ -347,11 +348,12 @@ class OutboxRelayTest {
                 Duration.ofDays(1),
                 3,
                 Duration.ofMillis(200)),
-            new OutboxPartitions(jdbc, tx, props()),
+            new OutboxPartitions(jdbc, tx, props(), new OutboxSent(jdbc, "payflow_outbox")),
             signal,
             clock,
             CrashPoints.NONE,
             RelayListener.NONE,
+            new OutboxSent(jdbc, "payflow_outbox"),
             new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
     try {
       assertThatThrownBy(r::relayOnce).isInstanceOf(RuntimeException.class);
@@ -484,11 +486,12 @@ class OutboxRelayTest {
             tx,
             kafka,
             props(),
-            new OutboxPartitions(jdbc, tx, props()),
+            new OutboxPartitions(jdbc, tx, props(), new OutboxSent(jdbc, "payflow_outbox")),
             signal,
             clock,
             CrashPoints.NONE,
             RelayListener.NONE,
+            new OutboxSent(jdbc, "payflow_outbox"),
             meters);
     eventsFor(3);
     clock.advance(Duration.ofSeconds(42));

@@ -55,6 +55,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * before the horizon was taken and committed after it, and instances whose clocks differ. The
  * horizon is recomputed with the backlog gauges; until then it is the epoch, which reads every
  * partition.
+ *
+ * <p>What counts as sent, for the gauges and cleanup, is {@link OutboxSent}'s: marked here, or
+ * covered by the WAL relay's recorded snapshot. When this relay publishes and a WAL relay has left
+ * a slot behind (the relay mode was switched back to polling), it first hands the slot back ({@link
+ * OutboxSent#handBack}) and publishes nothing until that is done; while a WAL relay still holds its
+ * lock, during a rolling switch, that relay keeps publishing and this one waits.
  */
 public class OutboxRelay implements SmartLifecycle {
 
@@ -66,6 +72,9 @@ public class OutboxRelay implements SmartLifecycle {
 
   /** How often the relay creates and drops outbox partitions; the first round runs at start. */
   static final Duration MAINTENANCE_INTERVAL = Duration.ofMinutes(10);
+
+  /** How often a relay waiting to publish tries again to hand a WAL slot back. */
+  static final Duration HAND_BACK_INTERVAL = Duration.ofSeconds(1);
 
   /** Locks the head of each order's queue; only heads are eligible. */
   static final String HEADS_SQL =
@@ -119,6 +128,7 @@ public class OutboxRelay implements SmartLifecycle {
   private final Clock clock;
   private final CrashPoints crash;
   private final RelayListener listener;
+  private final OutboxSent sent;
   private final boolean publishes;
   private final Counter published;
   private final AtomicLong pending = new AtomicLong();
@@ -129,6 +139,8 @@ public class OutboxRelay implements SmartLifecycle {
   private Instant lastCleanup = Instant.EPOCH;
   private Instant lastBacklog = Instant.EPOCH;
   private Instant lastMaintenance = Instant.EPOCH;
+  private long lastHandBack = System.nanoTime() - HAND_BACK_INTERVAL.toNanos();
+  private volatile boolean handedBack;
 
   public OutboxRelay(
       JdbcClient jdbc,
@@ -140,8 +152,9 @@ public class OutboxRelay implements SmartLifecycle {
       Clock clock,
       CrashPoints crash,
       RelayListener listener,
+      OutboxSent sent,
       MeterRegistry meters) {
-    this(jdbc, tx, kafka, props, partitions, signal, clock, crash, listener, true, meters);
+    this(jdbc, tx, kafka, props, partitions, signal, clock, crash, listener, sent, true, meters);
   }
 
   /**
@@ -158,6 +171,7 @@ public class OutboxRelay implements SmartLifecycle {
       Clock clock,
       CrashPoints crash,
       RelayListener listener,
+      OutboxSent sent,
       boolean publishes,
       MeterRegistry meters) {
     this.jdbc = jdbc;
@@ -169,6 +183,7 @@ public class OutboxRelay implements SmartLifecycle {
     this.clock = clock;
     this.crash = crash;
     this.listener = listener;
+    this.sent = sent;
     this.publishes = publishes;
     this.published = meters.counter("payflow.outbox.published");
     // Read by the scrape; refreshed by the relay loop so a scrape never queries the database.
@@ -283,13 +298,16 @@ public class OutboxRelay implements SmartLifecycle {
     return rows.size();
   }
 
-  /** Recomputes the backlog gauges and the horizon below which the relay doesn't look. */
+  /**
+   * Recomputes the backlog gauges and the horizon below which the relay doesn't look. Unsent is
+   * {@link OutboxSent}'s: in WAL mode, rows its snapshot doesn't cover yet.
+   */
   public void refreshBacklog() {
     Instant now = clock.instant();
     jdbc.sql(
-            """
-            SELECT count(*), min(created_at) FROM outbox WHERE published_at IS NULL
-            """)
+            "SELECT count(*), min(created_at) FROM ("
+                + OutboxSent.unsentRows("outbox", "created_at", sent.snapshot())
+                + ") unsent")
         .query(
             rs -> {
               rs.next();
@@ -320,32 +338,58 @@ public class OutboxRelay implements SmartLifecycle {
   /**
    * Deletes published events older than the retention from the default partition, a bounded batch
    * at a time, except those an unfinished event replay still covers. Dated partitions aren't
-   * touched: they are dropped whole by {@link OutboxPartitions}.
+   * touched: they are dropped whole by {@link OutboxPartitions}. An event the WAL relay sent has no
+   * publication time, so it goes once it was created longer ago than the retention.
    */
   public int cleanup() {
+    String snapshot = sent.snapshot();
+    String old =
+        snapshot == null
+            ? "d.published_at < :cutoff"
+            : "(d.published_at < :cutoff OR (d.published_at IS NULL AND d.created_at < :cutoff AND "
+                + OutboxSent.sent("d", snapshot)
+                + "))";
     return jdbc.sql(
             """
             DELETE FROM outbox_default WHERE id IN (
                 SELECT d.id FROM outbox_default d
-                WHERE d.published_at < :cutoff
+                WHERE %s
                   AND NOT EXISTS (
                       SELECT 1 FROM event_replays r
                       WHERE r.state IN ('running', 'paused')
                         AND d.created_at >= r.from_at AND d.created_at < r.to_at)
-                ORDER BY d.published_at LIMIT 10000)
-            """)
+                ORDER BY %s LIMIT 10000)
+            """
+                .formatted(old, snapshot == null ? "d.published_at" : "d.id"))
         .param("cutoff", clock.instant().minus(props.retention()).atOffset(ZoneOffset.UTC))
         .update();
+  }
+
+  /**
+   * Whether this relay may publish: once no WAL slot is left, checked again every second until
+   * then. See {@link OutboxSent#handBack}.
+   */
+  boolean handedBack() {
+    // Paced apart from the clock, which only dates what it marks.
+    if (!handedBack && System.nanoTime() - lastHandBack >= HAND_BACK_INTERVAL.toNanos()) {
+      lastHandBack = System.nanoTime();
+      handedBack = sent.handBack(tx, clock.instant());
+    }
+    return handedBack;
   }
 
   private void loop() {
     while (running) {
       try {
-        int n = publishes ? relayOnce() : 0;
+        int n = publishes && handedBack() ? relayOnce() : 0;
         Instant now = clock.instant();
         if (now.isAfter(lastBacklog.plusSeconds(5))) {
           lastBacklog = now;
           refreshBacklog();
+          if (publishes && handedBack) {
+            // A WAL relay may have started meanwhile, during a rolling switch to it.
+            handedBack = !sent.hasSlots();
+          }
         }
         if (now.isAfter(lastCleanup.plusSeconds(60))) {
           lastCleanup = now;

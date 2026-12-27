@@ -37,6 +37,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * outbox makes maintenance give up and try again next round rather than queue every writer behind
  * it. An advisory lock keeps two instances from maintaining at once.
  *
+ * <p>Unpublished means not yet sent by either relay ({@link OutboxSent}): marked by the polling
+ * relay, or covered by the WAL relay's recorded snapshot.
+ *
  * <p>Days follow the database's clock, not the service's: the outbox's partitions are shared by
  * every instance, and one instance with a wrong clock must not create or drop the wrong days. An
  * event whose time falls on a day with no partition goes to the default partition, which {@link
@@ -87,11 +90,14 @@ public class OutboxPartitions {
   private final JdbcClient jdbc;
   private final TransactionTemplate tx;
   private final OutboxProperties props;
+  private final OutboxSent sent;
 
-  public OutboxPartitions(JdbcClient jdbc, TransactionTemplate tx, OutboxProperties props) {
+  public OutboxPartitions(
+      JdbcClient jdbc, TransactionTemplate tx, OutboxProperties props, OutboxSent sent) {
     this.jdbc = jdbc;
     this.tx = tx;
     this.props = props;
+    this.sent = sent;
   }
 
   /** The partition's name for {@code day}. */
@@ -321,9 +327,10 @@ public class OutboxPartitions {
             .single());
   }
 
+  /** Whether partition {@code name} holds an event not yet sent, by either relay. */
   private boolean holdsUnpublished(String name) {
     return Boolean.TRUE.equals(
-        jdbc.sql("SELECT EXISTS (SELECT 1 FROM " + name + " WHERE published_at IS NULL)")
+        jdbc.sql("SELECT EXISTS (" + OutboxSent.unsentRows(name, "1", sent.snapshot()) + ")")
             .query(Boolean.class)
             .single());
   }

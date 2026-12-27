@@ -32,8 +32,16 @@ notes on GitHub link here.
   `wal_level=logical` and a role with `REPLICATION`; the compose stack's Postgres now runs with
   `wal_level=logical`. Migration V53 adds the publication `payflow_outbox` and the table
   `outbox_wal_slots`; new metrics `payflow_outbox_wal_lag_seconds` and
-  `payflow_outbox_wal_lag_bytes`. Polling stays the default: the backlog gauges, partition drops
-  and replays don't yet know what the WAL relay has published.
+  `payflow_outbox_wal_lag_bytes`. Polling stays the default.
+- What the WAL relay has sent, without updating the outbox (#32). Migration V54 adds `outbox.xid`
+  (the writing transaction, `pg_current_xact_id()`), the partial index `outbox_unpublished_xid`
+  and `outbox_wal_slots.sent_snapshot`. The relay writes a logical message holding the current
+  snapshot about once a second while events flow and records it once everything before it is
+  confirmed. The backlog gauges and `PayflowOutboxBacklog`, partition drops, default-partition
+  cleanup and replays count an event as sent when it is marked or its transaction is in that
+  snapshot. Switching `payflow.outbox.relay.mode` back to `polling` hands the slot back: the
+  polling relay waits while a WAL relay still holds the lock, marks what the snapshot covers as
+  published, drops the slot and then sends the rest.
 - Event replays (#32). `POST :8081/ops/event-replays` sends the order events of a time range again
   into a topic of the operator's choosing (never the live ones), in order per order, at a rate
   limit, from the outbox's sent events. The replay window is `payflow.outbox.retention`. A

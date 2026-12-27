@@ -205,6 +205,19 @@ FROM outbox
 WHERE published_at IS NULL;
 ```
 
+With `payflow.outbox.relay.mode=wal` the stream relay leaves `published_at` empty, and an event
+counts as sent once its transaction is in the snapshot the relay last recorded:
+
+```sql
+SELECT count(*) AS unsent, min(o.created_at) AS oldest, max(s.sent_at) AS snapshot_recorded
+FROM outbox o, outbox_wal_slots s
+WHERE o.published_at IS NULL
+  AND (o.xid IS NULL OR NOT coalesce(pg_visible_in_snapshot(o.xid, s.sent_snapshot), false));
+```
+
+A `snapshot_recorded` that stops moving while events are written means the relay isn't confirming:
+check `payflow_outbox_wal_lag_seconds` and the `WAL relay failed` log lines.
+
 **Likely causes.**
 - The Kafka broker is down, unreachable or refusing writes (a full disk, lost leadership for the
   topic's partitions). Each instance logs `outbox relay failed, will retry` with the reason.

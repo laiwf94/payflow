@@ -128,17 +128,23 @@ class WalRelayTest {
         Duration.ofMillis(50));
   }
 
+  /** What counts as sent for this test's slot. */
+  private OutboxSent sent() {
+    return new OutboxSent(jdbc, slot);
+  }
+
   private OutboxRelay polling(KafkaTemplate<String, String> via) {
     return new OutboxRelay(
         jdbc,
         tx,
         via,
         outboxProps(Duration.ofSeconds(10)),
-        new OutboxPartitions(jdbc, tx, outboxProps(Duration.ofSeconds(10))),
+        new OutboxPartitions(jdbc, tx, outboxProps(Duration.ofSeconds(10)), sent()),
         signal,
         clock,
         CrashPoints.NONE,
         RelayListener.NONE,
+        sent(),
         new SimpleMeterRegistry());
   }
 
@@ -163,6 +169,7 @@ class WalRelayTest {
             clock,
             crash,
             listener,
+            sent(),
             meters);
     started.add(r);
     return r;
@@ -320,6 +327,147 @@ class WalRelayTest {
     jdbc.sql("CREATE TABLE wal_noise AS SELECT generate_series(1, 1000) AS n").update();
     jdbc.sql("DROP TABLE wal_noise").update();
     await().atMost(Duration.ofSeconds(10)).until(() -> confirmedLsn() > confirmed);
+  }
+
+  /** Rows the recorded snapshot doesn't cover and nothing has marked, as the gauges count them. */
+  private int unsent() {
+    return jdbc.sql(
+            "SELECT count(*) FROM ("
+                + OutboxSent.unsentRows("outbox", "1", sent().snapshot())
+                + ") u")
+        .query(Integer.class)
+        .single();
+  }
+
+  private OutboxRelay housekeeping(SimpleMeterRegistry meters) {
+    return new OutboxRelay(
+        jdbc,
+        tx,
+        kafka,
+        outboxProps(Duration.ofSeconds(10)),
+        new OutboxPartitions(jdbc, tx, outboxProps(Duration.ofSeconds(10)), sent()),
+        signal,
+        clock,
+        CrashPoints.NONE,
+        RelayListener.NONE,
+        sent(),
+        false,
+        meters);
+  }
+
+  @Test
+  void theRecordedSnapshotCoversWhatWasSentSoTheBacklogEmptiesWithoutMarkingRows() {
+    SimpleMeterRegistry meters = new SimpleMeterRegistry();
+    OutboxRelay gauges = housekeeping(meters);
+    WalRelay r = relay();
+    r.start();
+    streaming();
+    Order a = eventsFor(3);
+    Order b = eventsFor(4);
+    consume(topic, 7);
+    // The relay writes a marker once events have arrived, and records its snapshot once everything
+    // before it is confirmed: within a second or two, with nothing else written.
+    await().atMost(Duration.ofSeconds(10)).until(() -> unsent() == 0);
+    assertThat(r.recorded()).isEqualTo(sent().snapshot());
+    gauges.refreshBacklog();
+    assertThat(meters.get("payflow.outbox.pending").gauge().value()).isZero();
+    assertThat(meters.get("payflow.outbox.oldest.age").gauge().value()).isZero();
+    assertThat(marked()).as("no outbox row was updated").isZero();
+    assertThat(
+            jdbc.sql("SELECT count(*) FROM outbox WHERE xid IS NULL").query(Integer.class).single())
+        .isZero();
+
+    // A replay of the range finds every event sent and waits for none.
+    EventReplayStore store = new EventReplayStore(jdbc, sent());
+    EventReplayStore.Replay replay =
+        store.create(
+            new EventReplayStore.NewReplay(
+                topic + "-replay",
+                clock.instant().minusSeconds(60),
+                clock.instant().plusSeconds(60),
+                10,
+                0,
+                "ops",
+                "check",
+                null),
+            clock.instant());
+    assertThat(store.events(replay, 0, 100))
+        .hasSize(7)
+        .allSatisfy(e -> assertThat(e.sent()).isTrue());
+
+    // With the relay stopped, new events stay unsent and the gauges show them.
+    r.stop();
+    eventsFor(2);
+    gauges.refreshBacklog();
+    assertThat(meters.get("payflow.outbox.pending").gauge().value()).isEqualTo(2);
+    assertThat(a.id()).isNotEqualTo(b.id());
+  }
+
+  @Test
+  void switchingBackToPollingHandsTheSlotBackAndSendsOnlyWhatTheWalRelayDidNot() {
+    WalRelay r = relay();
+    r.start();
+    streaming();
+    eventsFor(3);
+    eventsFor(3);
+    await().atMost(Duration.ofSeconds(20)).until(() -> unsent() == 0);
+    OutboxRelay polling = polling(kafka);
+    polling.start();
+    try {
+      // While the WAL relay holds its lock, the polling relay publishes nothing.
+      eventsFor(1);
+      signal.wakeUp();
+      await()
+          .during(Duration.ofMillis(1500))
+          .atMost(Duration.ofSeconds(3))
+          .until(() -> marked() == 0 && sent().hasSlots());
+      r.stop();
+      eventsFor(2);
+      signal.wakeUp();
+      await().atMost(Duration.ofSeconds(20)).until(() -> !sent().hasSlots() && marked() == 9);
+      assertThat(slotRow()).as("the slot is dropped").isNull();
+      List<ConsumerRecord<String, String>> records = consume(topic, 9);
+      // The event written while both ran may come from either relay, or both; nothing else twice.
+      Set<String> ids = new java.util.HashSet<>();
+      records.forEach(rec -> ids.add(header(rec, OutboxRelay.HEADER_EVENT_ID)));
+      assertThat(ids).hasSize(9);
+      assertThat(records).hasSizeBetween(9, 10);
+    } finally {
+      polling.stop();
+    }
+  }
+
+  @Test
+  void aSlotCreatedAgainDoesNotSendWhatTheOldSlotSent() {
+    WalRelay first = relay();
+    first.start();
+    streaming();
+    eventsFor(3);
+    await().atMost(Duration.ofSeconds(20)).until(() -> unsent() == 0);
+    first.stop();
+    await()
+        .atMost(Duration.ofSeconds(20))
+        .until(
+            () ->
+                jdbc.sql(
+                            """
+                            SELECT count(pg_drop_replication_slot(slot_name))
+                            FROM pg_replication_slots WHERE slot_name = :slot AND NOT active
+                            """)
+                        .param("slot", slot)
+                        .query(Integer.class)
+                        .single()
+                    == 1);
+    eventsFor(2);
+    WalRelay second = relay();
+    second.start();
+    streaming();
+    // Three marked as the old slot's, two drained the polling way.
+    await().atMost(Duration.ofSeconds(20)).until(() -> marked() == 5);
+    eventsFor(1);
+    List<ConsumerRecord<String, String>> records = consume(topic, 6);
+    assertThat(records).hasSize(6);
+    assertThat(firstSeen(records).values().stream().mapToInt(List::size).sum()).isEqualTo(6);
   }
 
   @Test
@@ -589,6 +737,7 @@ class WalRelayTest {
             clock,
             CrashPoints.NONE,
             RelayListener.NONE,
+            sent(),
             new SimpleMeterRegistry());
     assertThatThrownBy(r::session).hasMessageContaining("publication no_such_publication");
     assertThat(r.isLeader()).isFalse();
@@ -609,11 +758,12 @@ class WalRelayTest {
             tx,
             kafka,
             outboxProps(Duration.ofSeconds(10)),
-            new OutboxPartitions(jdbc, tx, outboxProps(Duration.ofSeconds(10))),
+            new OutboxPartitions(jdbc, tx, outboxProps(Duration.ofSeconds(10)), sent()),
             signal,
             clock,
             CrashPoints.NONE,
             RelayListener.NONE,
+            sent(),
             false,
             new SimpleMeterRegistry());
     housekeeping.start();
@@ -653,6 +803,7 @@ class WalRelayTest {
             clock,
             CrashPoints.NONE,
             RelayListener.NONE,
+            sent(),
             new SimpleMeterRegistry());
     r.start();
     assertThat(r.isRunning()).isFalse();

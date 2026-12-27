@@ -109,7 +109,8 @@ class OutboxPartitionMigrationTest {
             Duration.ofDays(7),
             3,
             Duration.ofMillis(200));
-    OutboxPartitions partitions = new OutboxPartitions(jdbc, tx, props);
+    OutboxPartitions partitions =
+        new OutboxPartitions(jdbc, tx, props, new OutboxSent(jdbc, "payflow_outbox"));
     List<Partition> all = partitions.partitions();
     assertThat(all)
         .extracting(Partition::name)

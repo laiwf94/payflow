@@ -3,6 +3,7 @@ package io.github.laiwf94.payflow.outbox;
 import io.github.laiwf94.payflow.outbox.PgOutput.Begin;
 import io.github.laiwf94.payflow.outbox.PgOutput.Commit;
 import io.github.laiwf94.payflow.outbox.PgOutput.Insert;
+import io.github.laiwf94.payflow.outbox.PgOutput.LogicalMessage;
 import io.github.laiwf94.payflow.outbox.PgOutput.Message;
 import io.github.laiwf94.payflow.outbox.PgOutput.Other;
 import io.github.laiwf94.payflow.outbox.PgOutput.Relation;
@@ -67,6 +68,19 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>The slot is created on first use. Events committed before that are not in its stream, so the
  * relay first publishes every row still unpublished the polling way ({@code drain}), and records
  * that it has in {@code outbox_wal_slots}; a relay that dies before that finishes drains again.
+ *
+ * <p>The relay never marks a row sent. Every outbox row records the transaction that wrote it
+ * ({@code xid}), and while events flow the leader writes, at most once per {@link #CHECK_INTERVAL},
+ * a non-transactional logical message (a marker) holding {@code pg_current_snapshot()}. Every
+ * transaction visible in that snapshot had written its commit record before the marker was written,
+ * so the stream carries all of them before the marker. Once the relay has confirmed everything up
+ * to a marker, it records the marker's snapshot in {@code outbox_wal_slots.sent_snapshot}: a row
+ * whose {@code xid} is visible in it has been sent ({@link OutboxSent}). The marker also wakes an
+ * idle stream, so the last events before a quiet spell are covered within a second or two.
+ *
+ * <p>When the slot is created again (it was dropped while its row in {@code outbox_wal_slots}
+ * stayed), the rows the old slot's snapshot covers are first marked published, so the drain of what
+ * the new slot can't see sends only what was never sent.
  *
  * <p>Two gauges show the lag: {@code payflow.outbox.wal.lag} is how long ago the oldest transaction
  * received but not yet confirmed committed, and {@code payflow.outbox.wal.lag.bytes} is how much
@@ -166,12 +180,14 @@ public class WalRelay implements SmartLifecycle {
   private final Clock clock;
   private final CrashPoints crash;
   private final RelayListener listener;
+  private final OutboxSent sent;
   private final Counter published;
   private final AtomicLong lagMillis = new AtomicLong();
   private final AtomicLong lagBytes = new AtomicLong();
   private volatile boolean leader;
   private volatile boolean running;
   private volatile long confirmed;
+  private volatile @Nullable String recorded;
   private @Nullable Thread thread;
 
   /**
@@ -188,6 +204,7 @@ public class WalRelay implements SmartLifecycle {
       Clock clock,
       CrashPoints crash,
       RelayListener listener,
+      OutboxSent sent,
       MeterRegistry meters) {
     this.connections = connections;
     this.tx = tx;
@@ -198,6 +215,7 @@ public class WalRelay implements SmartLifecycle {
     this.clock = clock;
     this.crash = crash;
     this.listener = listener;
+    this.sent = sent;
     this.published = meters.counter("payflow.outbox.published");
     Gauge.builder("payflow.outbox.wal.lag", lagMillis, l -> l.get() / 1000.0)
         .description("how long ago the oldest transaction the WAL relay hasn't confirmed committed")
@@ -212,6 +230,11 @@ public class WalRelay implements SmartLifecycle {
   /** Whether this instance holds the lock and relays. */
   public boolean isLeader() {
     return leader;
+  }
+
+  /** The last snapshot this relay recorded as sent, null before the first. */
+  @Nullable String recorded() {
+    return recorded;
   }
 
   /** The last position this relay confirmed to the server, 0 before the first. */
@@ -268,6 +291,7 @@ public class WalRelay implements SmartLifecycle {
                   .withSlotName(props.slot())
                   .withSlotOption("proto_version", "1")
                   .withSlotOption("publication_names", props.publication())
+                  .withSlotOption("messages", "true")
                   .withStatusInterval(
                       (int) props.statusInterval().toMillis(), TimeUnit.MILLISECONDS)
                   .start();
@@ -321,6 +345,12 @@ public class WalRelay implements SmartLifecycle {
       }
     }
     if (plugin == null) {
+      // A slot of this name existed before: what its snapshot covers was sent, and the drain below
+      // must not send it all again.
+      int marked = sent.markAllSent(props.slot(), clock.instant());
+      if (marked > 0) {
+        log.info("marked {} events the old slot {} had sent as published", marked, props.slot());
+      }
       // Waits for transactions that are running to finish; whatever commits after it is streamed.
       try (PreparedStatement s =
           fence.prepareStatement("SELECT pg_create_logical_replication_slot(?, 'pgoutput')")) {
@@ -331,7 +361,8 @@ public class WalRelay implements SmartLifecycle {
           fence.prepareStatement(
               """
               INSERT INTO outbox_wal_slots (slot, created_at) VALUES (?, now())
-              ON CONFLICT (slot) DO UPDATE SET created_at = now(), drained_at = NULL
+              ON CONFLICT (slot) DO UPDATE
+              SET created_at = now(), drained_at = NULL, sent_snapshot = NULL, sent_at = NULL
               """)) {
         s.setString(1, props.slot());
         s.executeUpdate();
@@ -382,6 +413,12 @@ public class WalRelay implements SmartLifecycle {
     @Nullable Instant oldestCommit = null;
     // Measured apart from the clock, which only dates commits.
     long lastCheck = System.nanoTime() - CHECK_INTERVAL.toNanos();
+    // The snapshot of the latest marker, to record once everything before it is confirmed.
+    @Nullable String marker = null;
+    // Whether events arrived since the last marker was written; at the start, an earlier session's
+    // last events may not be covered yet.
+    boolean uncovered = true;
+    long lastMarker = System.nanoTime() - CHECK_INTERVAL.toNanos();
     while (running) {
       ByteBuffer raw = stream.readPending();
       if (raw == null) {
@@ -390,6 +427,7 @@ public class WalRelay implements SmartLifecycle {
           flush(stream, fence, batch, batchEnd);
           batch = new ArrayList<>();
           oldestCommit = null;
+          marker = record(fence, marker);
         } else if (open == null && batch.isEmpty()) {
           // Nothing of ours is in flight, so the server can forget all it sent, even transactions
           // that touched nothing in the publication; otherwise the slot holds back their log.
@@ -406,6 +444,11 @@ public class WalRelay implements SmartLifecycle {
           lastCheck = System.nanoTime();
           checkFence(fence);
           refreshLagBytes(fence);
+        }
+        if (uncovered && System.nanoTime() - lastMarker >= CHECK_INTERVAL.toNanos()) {
+          lastMarker = System.nanoTime();
+          uncovered = false;
+          writeMarker(fence);
         }
         if (!sleep(props.idleWait())) {
           return;
@@ -436,6 +479,7 @@ public class WalRelay implements SmartLifecycle {
           if (open == null) {
             throw new IllegalStateException("a commit outside a transaction");
           }
+          uncovered |= !open.isEmpty();
           batch.addAll(open);
           open = null;
           batchEnd = c.endLsn();
@@ -447,11 +491,68 @@ public class WalRelay implements SmartLifecycle {
             flush(stream, fence, batch, batchEnd);
             batch = new ArrayList<>();
             oldestCommit = null;
+            marker = record(fence, marker);
+            // Busy, the stream may never fall idle: markers are written from here too.
+            if (uncovered && System.nanoTime() - lastMarker >= CHECK_INTERVAL.toNanos()) {
+              lastMarker = System.nanoTime();
+              uncovered = false;
+              writeMarker(fence);
+            }
+          }
+        }
+        case LogicalMessage l -> {
+          if (!l.transactional() && l.prefix().equals(OutboxSent.MARKER_PREFIX)) {
+            if (open != null) {
+              throw new IllegalStateException("a marker inside a transaction");
+            }
+            // Every transaction the snapshot shows committed is in the batch or confirmed. Any
+            // instance's marker will do: what it says holds for every slot.
+            marker = l.text();
+            if (batch.isEmpty()) {
+              marker = record(fence, marker);
+            }
           }
         }
         case Other _ -> {}
       }
     }
+  }
+
+  /**
+   * Writes a marker: a logical message holding the current snapshot, which the stream carries after
+   * every transaction the snapshot shows committed.
+   */
+  private static void writeMarker(Connection fence) throws SQLException {
+    try (PreparedStatement s =
+        fence.prepareStatement(
+            "SELECT pg_logical_emit_message(false, ?, pg_current_snapshot()::text)")) {
+      s.setString(1, OutboxSent.MARKER_PREFIX);
+      s.execute();
+    }
+  }
+
+  /**
+   * Records {@code snapshot}, whose transactions are all sent and confirmed, as what the slot has
+   * sent, unless a later one is recorded already. Returns null, the marker it has used up.
+   */
+  private @Nullable String record(Connection fence, @Nullable String snapshot) throws SQLException {
+    if (snapshot == null) {
+      return null;
+    }
+    String literal = OutboxSent.literal(snapshot);
+    try (PreparedStatement s =
+        fence.prepareStatement(
+            "UPDATE outbox_wal_slots SET sent_snapshot = "
+                + literal
+                + ", sent_at = now() WHERE slot = ? AND (sent_snapshot IS NULL"
+                + " OR pg_snapshot_xmax(sent_snapshot) <= pg_snapshot_xmax("
+                + literal
+                + "))")) {
+      s.setString(1, props.slot());
+      s.executeUpdate();
+    }
+    recorded = snapshot;
+    return null;
   }
 
   private static long lagMillis(Instant oldestCommit, Instant now) {

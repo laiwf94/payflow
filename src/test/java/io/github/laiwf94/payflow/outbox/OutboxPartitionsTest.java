@@ -165,7 +165,7 @@ class OutboxPartitionsTest {
   void aDayPastRetentionIsKeptWhileAnUnfinishedReplayCoversItAndDroppedOnceItIsDone() {
     LocalDate old = today.minusDays(20);
     String name = OutboxPartitions.name(old);
-    EventReplayStore replays = new EventReplayStore(jdbc);
+    EventReplayStore replays = new EventReplayStore(jdbc, new OutboxSent(jdbc, "payflow_outbox"));
     Instant from = OutboxPartitions.start(old).plusSeconds(3600);
     // Created with the replay, under maintenance's own lock, so no background round sees the day
     // without the replay that keeps it.

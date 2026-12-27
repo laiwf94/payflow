@@ -18,9 +18,12 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>A transaction arrives whole, after it commits, as {@code Begin}, its changes, then {@code
  * Commit}; transactions arrive in commit order. A {@code Relation} message describes a table's
- * columns before the first change to it in a session, and again whenever they change. Every other
- * message type (origin, type, update, delete, truncate, logical messages) is {@link Other}: the
- * relay's publication only publishes inserts, and those carry nothing a relay of inserts needs.
+ * columns before the first change to it in a session, and again whenever they change. A logical
+ * message ({@code pg_logical_emit_message}, sent when the session asks for {@code messages}) is a
+ * {@link LogicalMessage}; a non-transactional one arrives between transactions, after every
+ * transaction whose commit record comes before it in the log. Every other message type (origin,
+ * type, update, delete, truncate) is {@link Other}: the relay's publication only publishes inserts,
+ * and those carry nothing a relay of inserts needs.
  *
  * <p>The format is in the PostgreSQL manual, "Logical Replication Message Formats".
  */
@@ -86,6 +89,17 @@ final class PgOutput {
     }
   }
 
+  /**
+   * A message written with {@code pg_logical_emit_message}.
+   *
+   * @param transactional whether it was written as part of a transaction, and so arrives inside it
+   * @param lsn where it is in the log
+   * @param prefix what it is, as its writer named it
+   * @param text its content, read as UTF-8
+   */
+  record LogicalMessage(boolean transactional, long lsn, String prefix, String text)
+      implements Message {}
+
   /** A message the relay has no use for, by its type byte. */
   record Other(char type) implements Message {}
 
@@ -102,6 +116,7 @@ final class PgOutput {
       }
       case 'R' -> relation(in);
       case 'I' -> insert(in);
+      case 'M' -> message(in);
       default -> new Other(type);
     };
   }
@@ -146,6 +161,17 @@ final class PgOutput {
       }
     }
     return new Insert(relation, values);
+  }
+
+  private static LogicalMessage message(ByteBuffer in) {
+    // Protocol 1 streams no transaction in progress, so there is no xid before the flags.
+    boolean transactional = (in.get() & 1) != 0;
+    long lsn = in.getLong();
+    String prefix = string(in);
+    byte[] content = new byte[in.getInt()];
+    in.get(content);
+    return new LogicalMessage(
+        transactional, lsn, prefix, new String(content, StandardCharsets.UTF_8));
   }
 
   /** A NUL-terminated UTF-8 string. */

@@ -160,8 +160,38 @@ class PgOutputTest {
   }
 
   @Test
+  void logicalMessagesCarryTheirKindPositionPrefixAndText() {
+    ByteBuffer marker =
+        message(
+            out -> {
+              out.writeByte('M');
+              out.writeByte(0);
+              out.writeLong(0x1_6B37_4D48L);
+              string(out, "payflow.outbox.sent");
+              byte[] text = "800:812:803,809".getBytes(StandardCharsets.UTF_8);
+              out.writeInt(text.length);
+              out.write(text);
+            });
+    assertThat(PgOutput.decode(marker))
+        .isEqualTo(
+            new PgOutput.LogicalMessage(
+                false, 0x1_6B37_4D48L, "payflow.outbox.sent", "800:812:803,809"));
+    ByteBuffer transactional =
+        message(
+            out -> {
+              out.writeByte('M');
+              out.writeByte(1);
+              out.writeLong(42);
+              string(out, "other");
+              out.writeInt(0);
+            });
+    assertThat(PgOutput.decode(transactional))
+        .isEqualTo(new PgOutput.LogicalMessage(true, 42, "other", ""));
+  }
+
+  @Test
   void everythingElseIsPassedOverByType() {
-    for (char type : "OYUDTMSE".toCharArray()) {
+    for (char type : "OYUDTSE".toCharArray()) {
       ByteBuffer other = message(out -> out.writeByte(type));
       assertThat(PgOutput.decode(other)).isEqualTo(new Other(type));
     }

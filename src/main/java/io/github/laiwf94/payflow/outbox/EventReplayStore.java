@@ -104,9 +104,11 @@ public class EventReplayStore {
       """;
 
   private final JdbcClient jdbc;
+  private final OutboxSent sent;
 
-  public EventReplayStore(JdbcClient jdbc) {
+  public EventReplayStore(JdbcClient jdbc, OutboxSent sent) {
     this.jdbc = jdbc;
+    this.sent = sent;
   }
 
   public Replay create(NewReplay r, Instant now) {
@@ -171,19 +173,21 @@ public class EventReplayStore {
   /**
    * The order events after {@code cursor} created inside the replay's range, in outbox id order,
    * which is the order each order's events were written in. Operator events are never replayed:
-   * they belong to another topic.
+   * they belong to another topic. Whether each was sent is {@link OutboxSent}'s, whichever relay
+   * sent it.
    */
   public List<Event> events(Replay r, long cursor, int limit) {
     return jdbc.sql(
             """
             SELECT id, event_id, aggregate_id, event_type, payload::text AS payload,
-                   correlation_id, traceparent, published_at IS NOT NULL AS sent
+                   correlation_id, traceparent, %s AS sent
             FROM outbox
             WHERE created_at >= :from AND created_at < :to AND id > :cursor
-              AND event_type NOT LIKE 'ops.%'
+              AND event_type NOT LIKE 'ops.%%'
             ORDER BY id
             LIMIT :limit
-            """)
+            """
+                .formatted(OutboxSent.sent("outbox", sent.snapshot())))
         .param("from", ts(r.from()))
         .param("to", ts(r.to()))
         .param("cursor", cursor)

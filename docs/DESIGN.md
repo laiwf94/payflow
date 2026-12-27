@@ -1471,9 +1471,10 @@ lock keeps the instances from racing for it.
 Events committed before the slot existed are not in its stream. So when the relay creates the
 slot it first publishes everything still unpublished the polling way, then records that in
 `outbox_wal_slots`; a relay that dies first drains again on its next start. During a rolling
-switch from polling, instances still polling may publish an event the stream publishes too:
-each path sends an order's events in sequence, so the first copy of each event a consumer sees is
-still in order, and it drops the second by event id.
+switch from polling, instances still polling may publish an event the stream publishes too, until
+they notice the slot's row (within 5 s) and stand by while the WAL relay holds its lock: each path
+sends an order's events in sequence, so the first copy of each event a consumer sees is still in
+order, and it drops the second by event id.
 
 `payflow_outbox_wal_lag_seconds` is how long ago the oldest transaction received but not yet
 confirmed committed; `payflow_outbox_wal_lag_bytes` is the log the slot holds back, read from
@@ -1483,10 +1484,61 @@ sends each event exactly once, a crash between Kafka's acknowledgement and the c
 (duplicates, no gaps), a standby taking over, a killed fence connection, the drain, the listener
 and operator topic, and Kafka down (nothing confirmed, both lags showing).
 
-Not yet done: in this mode `published_at` stays empty, so the backlog gauges, the partitions'
-"all published" check, default-partition cleanup and replays' check for unsent events still read
-it and see nothing published. Until they use the slot's confirmed position instead, `wal` is for
-trying out, not for production.
+#### What the WAL relay has sent
+
+The stream relay never sets `published_at`, yet the backlog gauges and their alert, partition
+drops, default-partition cleanup and replays all have to know which events have reached Kafka.
+Migration V54 gives every outbox row the transaction that wrote it, `xid` (an `xid8` defaulting to
+`pg_current_xact_id()`: the top-level id that snapshots list). The relay then records, in
+`outbox_wal_slots.sent_snapshot`, a snapshot whose every committed transaction it has sent and
+confirmed. An event has been sent when `published_at` is set (the polling relay, or the drain of
+what came before the slot) or its `xid` is visible in that snapshot. `OutboxSent` holds that rule,
+and every reader goes through it.
+
+Getting from a confirmed log position to such a snapshot takes a marker. While events flow, the
+leader writes, at most once a second, a non-transactional logical message (prefix
+`payflow.outbox.sent`) holding `pg_current_snapshot()`; the session asks `pgoutput` for messages.
+A transaction visible in the snapshot had written its commit record before the snapshot was taken,
+so before the marker, and the stream sends transactions in commit-record order: by the time the
+marker arrives, every transaction the snapshot shows committed is in the relay's current batch or
+already confirmed. Once that batch is confirmed the snapshot is recorded, unless a later one
+(larger `xmax`) already is. The marker also makes the server send something, so an idle stream is
+covered a second or two after its last event, and nothing is written while nothing happens.
+A transaction that commits after the snapshot is taken counts as unsent until the next marker:
+the gauges read a little high for a moment and a partition is dropped a round later, never early.
+
+What reads it:
+
+- **Backlog gauges.** `payflow_outbox_pending` and `payflow_outbox_oldest_age_seconds` count rows
+  not sent, so `PayflowOutboxBacklog` means the same in both modes. In WAL mode every row stays in
+  the partial indexes on `published_at IS NULL`, so the count goes through the new partial index
+  `outbox_unpublished_xid`, in two branches with no `OR` between them: rows from before V54
+  (`xid IS NULL`, marked only by `published_at`) and rows at or above the snapshot's `xmin` that it
+  doesn't show committed. The snapshot is put into the statement as a checked literal, so the
+  planner sees the `xmin`; `OutboxSentTest` holds the plan to an index condition on every partition
+  and no sequential scan.
+- **Partition drops.** A day past retention is dropped once nothing in it is unsent by that rule,
+  checked again after the detach as before.
+- **Default-partition cleanup.** A row the stream sent has no publication time, so it goes once it
+  was created longer ago than the retention and the snapshot covers it.
+- **Replays** stop in front of an event only while it is unsent by that rule.
+
+**Switching back to polling.** A polling relay that finds a row in `outbox_wal_slots` publishes
+nothing until it has handed the slot back (`OutboxSent.handBack`): under the WAL relay's lock,
+taken for one transaction at a time, it marks every row the slot's snapshot covers as published,
+10,000 per statement, then drops the slot (which would otherwise hold back the server's log for
+ever) and deletes the row. While a WAL relay holds its lock, during a rolling switch, that relay
+keeps publishing and the polling instances wait, trying every second. Events the stream sent after
+its last recorded snapshot go out again from the polling relay: duplicates, as after a crash,
+never a gap. The same marking runs when the relay has to create its slot again (it was dropped
+while its row stayed), before the drain of what the new slot can't see, so the drain sends only
+what was never sent.
+
+`WalRelayTest` covers the backlog emptying with no row updated, a replay that finds every streamed
+event sent, the switch back to polling (the polling relay waits while the WAL relay leads, then
+sends only what the stream never did, and the slot is gone) and a slot created again sending each
+event once. `OutboxSentTest` covers the rule itself against a transaction still running when the
+snapshot was taken, partition drops, cleanup, the hand-back, and the plan.
 
 ## The consumer side
 

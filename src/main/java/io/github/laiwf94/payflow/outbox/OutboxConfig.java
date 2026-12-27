@@ -33,10 +33,16 @@ public class OutboxConfig {
     return new NewTopic(props.opsTopic(), 1, props.replicas());
   }
 
+  /** What counts as sent: marked by the polling relay, or covered by the WAL relay's snapshot. */
+  @Bean
+  OutboxSent outboxSent(JdbcClient jdbc, WalRelayProperties relay) {
+    return new OutboxSent(jdbc, relay.slot());
+  }
+
   @Bean
   OutboxPartitions outboxPartitions(
-      JdbcClient jdbc, TransactionTemplate tx, OutboxProperties props) {
-    return new OutboxPartitions(jdbc, tx, props);
+      JdbcClient jdbc, TransactionTemplate tx, OutboxProperties props, OutboxSent sent) {
+    return new OutboxPartitions(jdbc, tx, props, sent);
   }
 
   @Bean
@@ -51,6 +57,7 @@ public class OutboxConfig {
       Clock clock,
       ObjectProvider<CrashPoints> crash,
       ObjectProvider<RelayListener> listener,
+      OutboxSent sent,
       MeterRegistry meters) {
     return new OutboxRelay(
         jdbc,
@@ -62,6 +69,7 @@ public class OutboxConfig {
         clock,
         crash.getIfAvailable(() -> CrashPoints.NONE),
         listener.getIfAvailable(() -> RelayListener.NONE),
+        sent,
         relay.mode() == WalRelayProperties.Mode.POLLING,
         meters);
   }
@@ -78,6 +86,7 @@ public class OutboxConfig {
       Clock clock,
       ObjectProvider<CrashPoints> crash,
       ObjectProvider<RelayListener> listener,
+      OutboxSent sent,
       MeterRegistry meters) {
     return new WalRelay(
         WalConnections.of(db.getJdbcUrl(), db.getUsername(), db.getPassword()),
@@ -89,12 +98,13 @@ public class OutboxConfig {
         clock,
         crash.getIfAvailable(() -> CrashPoints.NONE),
         listener.getIfAvailable(() -> RelayListener.NONE),
+        sent,
         meters);
   }
 
   @Bean
-  EventReplayStore eventReplayStore(JdbcClient jdbc) {
-    return new EventReplayStore(jdbc);
+  EventReplayStore eventReplayStore(JdbcClient jdbc, OutboxSent sent) {
+    return new EventReplayStore(jdbc, sent);
   }
 
   @Bean
