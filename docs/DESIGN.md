@@ -1534,6 +1534,9 @@ never a gap. The same marking runs when the relay has to create its slot again (
 while its row stayed), before the drain of what the new slot can't see, so the drain sends only
 what was never sent.
 
+`OutboxRelayTest` runs what both relays promise against each mode: each order's events in
+sequence with three relays, a crash after Kafka acknowledged sending again rather than skipping, a
+Kafka outage leaving everything unsent, cleanup, the horizon and the backlog gauges.
 `WalRelayTest` covers the backlog emptying with no row updated, a replay that finds every streamed
 event sent, the switch back to polling (the polling relay waits while the WAL relay leads, then
 sends only what the stream never did, and the slot is gone) and a slot created again sending each
@@ -2811,6 +2814,23 @@ first run at 400/s, 30 of 11,784 requests failed after waiting 5 s for a connect
 and up to 320 queued, and the other runs at that rate had none. Every accepted order completed.
 Refusing such load early, per merchant, rather than queueing it until the pool times out is
 week 7's work.
+
+### The two relays
+
+`RELAY_MODE=wal` runs the benchmark with the WAL relay, and `PG_WAL_LEVEL=logical` gives a
+polling run the same log level, so that only the relay differs. Each run also reports outbox
+updates per order (`n_tup_upd` of the outbox's partitions) and WAL per order (how far
+`pg_current_wal_lsn()` moved), over the same window as commits.
+
+The two were run back to back on a 4-vCPU VM at 50, 100 and 200 orders/s
+([week10-relay.md](../bench/results/week10-relay.md)). An order writes five events. The polling
+relay updates each one once; the WAL relay updates none. That makes 19.1-19.2 kB of WAL per order
+instead of 22.9-23.3, 17% less. Commits per order barely move (-4% at 100/s, noise
+elsewhere): polling marks a whole batch in the transaction that sends it, and the WAL relay's
+markers and recorded snapshots cost about as much. At 100/s, saga p99 fell from 71 to 40 ms and
+API p99 from 21 to 12 ms, with ranges that don't overlap. At 200/s the host is at its ceiling
+again and the two relays can't be told apart. The runs were sequential, not interleaved, so the
+latency gain holds for that host only; the cost figures don't depend on timing.
 
 ### A noisy neighbour
 

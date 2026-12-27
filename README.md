@@ -465,6 +465,18 @@ Postgres, Redpanda and k6 together, the shared CPU sets the ceiling, not the dat
 That VM held about 175 orders/s with either build, below the baseline's 201/s on another VM of
 the same type, which is why the comparison reruns the old build on the same machine.
 
+`RELAY_MODE=wal ./bench/run.sh` runs the same benchmark with the outbox streamed from the WAL
+instead of polled. Back to back on one 4-vCPU VM, both at `wal_level=logical`, medians of five
+runs ([bench/results/week10-relay.md](bench/results/week10-relay.md)):
+
+| Offered load | Outbox updates per order, polling / WAL | WAL per order | Saga p99 |
+|---|---|---|---|
+| 50 orders/s | 5 / 0 | 23.3 / 19.2 kB | 32.9 / 26.0 ms (noise) |
+| 100 orders/s | 5 / 0 | 22.9 / 19.1 kB | 70.8 / 40.4 ms |
+| 200 orders/s | 5 / 0 | 23.0 / 19.1 kB | 625 / 632 ms (noise) |
+
+Commits per order stay within 4%: the polling relay marks a whole batch in one commit.
+
 `bench/noisy.sh` measures fairness on the same kind of VM, with the shipped limits: globex and
 initech send 20 orders/s each, alone, then next to acme offering 1,000/s, then with acme's
 provider answering 2 s late. Five 30 s runs of each, medians, with the limits sized to the

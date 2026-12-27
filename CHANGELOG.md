@@ -25,6 +25,10 @@ notes on GitHub link here.
 
 ### Added
 
+- `bench/run.sh` takes `RELAY_MODE` (`polling` or `wal`) and `PG_WAL_LEVEL`, and reports outbox
+  updates and WAL kB per completed order (#32). Against polling, the WAL relay updates no outbox
+  row (5 per order before) and writes 17% less WAL per order at 50, 100 and 200 orders/s
+  ([bench/results/week10-relay.md](bench/results/week10-relay.md)).
 - A relay that streams the outbox from the write-ahead log (#32), with
   `payflow.outbox.relay.mode=wal`: a logical replication slot read with PostgreSQL's built-in
   `pgoutput`, no outbox row updated, each order's events in sequence, the position confirmed only
