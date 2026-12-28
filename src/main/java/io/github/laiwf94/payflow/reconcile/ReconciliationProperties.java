@@ -19,6 +19,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param pageSize lines asked for per page of a report
  * @param lease how long a run holds its day; renewed after every page, so a run that dies frees its
  *     day for another instance within this
+ * @param findingsSampleInterval how often each instance counts open findings for {@link
+ *     OpenFindingGauges}; the scrape reads the last count and never queries the database itself
  */
 @ConfigurationProperties("payflow.reconciliation")
 public record ReconciliationProperties(
@@ -28,7 +30,8 @@ public record ReconciliationProperties(
     @DefaultValue("15m") Duration margin,
     @DefaultValue("7") int lookbackDays,
     @DefaultValue("500") int pageSize,
-    @DefaultValue("5m") Duration lease) {
+    @DefaultValue("5m") Duration lease,
+    @DefaultValue("1m") Duration findingsSampleInterval) {
 
   public ReconciliationProperties {
     if (interval.toMillis() < 1) {
@@ -50,6 +53,10 @@ public record ReconciliationProperties(
     }
     if (lease.toSeconds() < 1) {
       throw new IllegalArgumentException("reconciliation lease must be at least 1 s");
+    }
+    if (findingsSampleInterval.toSeconds() < 1) {
+      throw new IllegalArgumentException(
+          "reconciliation findings-sample-interval must be at least 1 s");
     }
   }
 }

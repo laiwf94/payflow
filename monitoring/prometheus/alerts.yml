@@ -189,3 +189,19 @@ groups:
           description: >-
             After garbage collection, over 85% of the old generation on {{ $labels.instance }}
             is still in use: the heap is too small for the load, or something is leaking.
+
+      - alert: PayflowReconciliationFindingsOpen
+        expr: >-
+          max by (provider) (payflow_reconciliation_oldest_open_finding_age_seconds{application="payflow"})
+            > 259200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/laiwf94/payflow/blob/main/docs/runbook.md#payflowreconciliationfindingsopen"
+          summary: "A reconciliation finding for {{ $labels.provider }} has been open for {{ $value | humanizeDuration }}"
+          description: >-
+            payflow's books and {{ $labels.provider }}'s settlement report have disagreed for over
+            3 days with no decision. List the open findings with
+            GET /ops/reconciliation/findings?provider={{ $labels.provider }} on the management
+            port, then resolve each one through the operator API.

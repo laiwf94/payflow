@@ -25,6 +25,14 @@ notes on GitHub link here.
 
 ### Added
 
+- Working reconciliation findings through the operator API (#32): `GET /ops/reconciliation/findings`
+  lists them oldest first (open by default, by provider and kind, paged with a cursor), and
+  `POST .../{id}/resolve` (`corrected`, `written_off` or `not_an_error`, with a reason) and
+  `.../reopen` record each decision in the append-only `reconciliation_finding_actions` (migration
+  V58). New gauges `payflow_reconciliation_open_findings` and
+  `payflow_reconciliation_oldest_open_finding_age_seconds` per provider, and the alert
+  `PayflowReconciliationFindingsOpen` (warning) when a finding has been open for 3 days, with its
+  runbook entry and promtool tests.
 - `bench/run.sh` takes `RELAY_MODE` (`polling` or `wal`) and `PG_WAL_LEVEL`, and reports outbox
   updates and WAL kB per completed order (#32). Against polling, the WAL relay updates no outbox
   row (5 per order before) and writes 17% less WAL per order at 50, 100 and 200 orders/s

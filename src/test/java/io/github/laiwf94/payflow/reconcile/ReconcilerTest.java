@@ -357,7 +357,8 @@ class ReconcilerTest {
     // The line's own day reaches the capture by reference, whenever it was: nothing new.
     assertThat(narrow.reconcile("primary", before.plusDays(1)).orElseThrow().findings()).isZero();
 
-    jdbc.sql("DELETE FROM reconciliation_findings").update();
+    // Findings are never deleted (V58); a test starting over empties the table.
+    jdbc.sql("TRUNCATE reconciliation_findings CASCADE").update();
     jdbc.sql("DELETE FROM settlement_lines").update();
     Reconciler.Result r = reconciler.reconcile("primary", before).orElseThrow();
     assertThat(r.findings()).isZero();
@@ -377,7 +378,8 @@ class ReconcilerTest {
             margin,
             lookbackDays,
             2,
-            Duration.ofMinutes(5)),
+            Duration.ofMinutes(5),
+            Duration.ofMinutes(1)),
         clock,
         meters);
   }

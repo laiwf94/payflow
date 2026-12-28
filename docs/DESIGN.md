@@ -1923,6 +1923,32 @@ read stores.
 `payflow_reconciliation_runs_total{provider,outcome}`, `payflow_reconciliation_lines_total` and
 `payflow_reconciliation_findings_total{provider,kind}` count what runs did.
 
+**Working the findings.** Deciding what a finding means is a person's job, so operators work
+them through the operator API, on the management port with an operator key:
+
+| Route | What it does |
+|---|---|
+| `GET /ops/reconciliation/findings` | Findings oldest detected first, `open` by default (`status=resolved` or `all` for the rest), optionally of one `provider` and `kind`, up to `limit` (default 100, at most 500). Pages by `(detected_at, id)`: `has_more`, and `next_cursor` to pass as `cursor`, so findings detected while paging are neither skipped nor repeated. |
+| `GET /ops/reconciliation/findings/{id}` | One finding with both sides' amounts, `open_seconds`, its resolution, and `actions`: every resolve and reopen, oldest first. |
+| `POST /ops/reconciliation/findings/{id}/resolve` | `{"resolution", "reason"}`: `corrected` (the money was put right), `written_off` (the difference is accepted) or `not_an_error` (the finding is wrong). `409 finding_state` if it is already resolved. |
+| `POST /ops/reconciliation/findings/{id}/reopen` | `{"reason"}`: undo a decision; `409 finding_state` if it is open. |
+
+A resolve or reopen is one conditional `UPDATE` (on `resolved_at` being null or not) and an
+insert into `reconciliation_finding_actions` (V58) in one transaction, so operators racing on a
+finding decide it once and every decision has its operator, reason and request id. The trail is
+append-only, and a trigger lets a finding's resolution change but nothing the reconciler wrote,
+and refuses deletes. A finding stays resolved when its day is reconciled again: the reconciler
+only ever inserts, keyed by the movement.
+
+`OpenFindingGauges` counts, per provider with a report, the open findings and when the oldest was
+detected, once every `payflow.reconciliation.findings-sample-interval` (1 min) with one query over
+the partial index of open findings, and again at once after a resolve or reopen. Like the
+stuck-order gauges, every instance reports the same numbers, a failed count keeps the last one and
+the age keeps growing. `payflow_reconciliation_oldest_open_finding_age_seconds` drives
+`PayflowReconciliationFindingsOpen`, which warns when a finding has had no decision for 3 days:
+long enough for the provider to book a late line or a correction, short enough that a weekly
+payout isn't paid out on books nobody checked.
+
 ## Operator actions
 
 Operators used to fix a stuck order with SQL. The operator API does the same few things through
@@ -2074,6 +2100,7 @@ and the JVM. It takes its data source and instances as variables, so it imports 
 | `PayflowRefundsFailed` | warning | a refund, or part of a split refund, failed in the last 15 minutes |
 | `PayflowWebhookEndpointDisabled` | info | a merchant's endpoint was disabled in the last 15 minutes |
 | `PayflowHeapPressure` | warning | over 85% of the old generation is live after GC for 10 minutes |
+| `PayflowReconciliationFindingsOpen` | warning | a provider's oldest open reconciliation finding has been open for over 3 days, for 15 minutes |
 
 **Stuck orders as a metric.** The operator API finds stuck orders, but an alert can't call it,
 so every instance counts them: once every `payflow.ops.stuck-sample-interval` (30 s), one

@@ -575,3 +575,55 @@ sum by (instance) (jvm_memory_used_bytes{application="payflow",area="heap"})
   previous release; rolling back is safe.
 - Restarting an instance is safe (its leases go back to the others), but it only resets the
   clock on a leak.
+
+## PayflowReconciliationFindingsOpen
+
+**Symptom.** A provider's settlement report and payflow's books have disagreed for over 3 days
+and no operator has decided what to do about it. Each disagreement is a reconciliation finding:
+money payflow moved that the report doesn't show (`missing`), money the report shows that payflow
+has no record of (`extra`), or the same movement with another amount or currency (`mismatched`).
+Customers and merchants notice nothing yet; the merchant's payout from that provider may not
+match what payflow says it captured.
+
+**Query.**
+
+```promql
+max by (provider) (payflow_reconciliation_open_findings{application="payflow"})
+```
+
+```promql
+sum by (provider, kind) (increase(payflow_reconciliation_findings_total{application="payflow"}[7d]))
+```
+
+```sql
+SELECT provider, kind, movement, count(*) AS open, min(detected_at) AS oldest,
+       sum(coalesce(settled_minor, 0) - coalesce(expected_minor, 0)) AS net_minor
+FROM reconciliation_findings
+WHERE resolved_at IS NULL
+GROUP BY provider, kind, movement
+ORDER BY oldest;
+```
+
+**Likely causes.**
+- Nobody is working the findings: the reconciler finds them every day, but deciding is a person's
+  job.
+- `mismatched` captures a little short: the provider took a fee out of the settled amount.
+- `missing`: the provider booked the line late, beyond the 15-minute margin, or lost it; a capture
+  whose answer was lost can also be missing until the saga's reversal settles.
+- `extra`: a payment or refund made at the provider by hand, outside payflow, or test traffic on
+  the live account.
+
+**Safe actions.**
+- List them oldest first with `curl -s -H "$AUTH" "$OPS/reconciliation/findings?provider=..."`
+  (add `kind=` to narrow it, and `cursor=` with the `next_cursor` for the next page), and look at
+  one with `GET $OPS/reconciliation/findings/{id}`, which shows both amounts and what was decided
+  before.
+- Check each against the provider's dashboard and the order (`GET $OPS/orders/{order_id}`), then
+  record the decision:
+  `curl -s -H "$AUTH" -H 'Content-Type: application/json' -X POST "$OPS/reconciliation/findings/$ID/resolve" -d '{"resolution": "written_off", "reason": "provider fee, ticket FIN-12"}'`.
+  The resolution is `corrected` (the money was put right), `written_off` (the difference is
+  accepted) or `not_an_error` (the finding is wrong). The reason and your key's name are kept.
+- A wrong decision is undone with `POST $OPS/reconciliation/findings/{id}/reopen` and a reason;
+  the trail keeps both.
+- Don't move money at the provider by hand to make a finding go away: payflow would not know, and
+  the next reconciliation reports the new line as `extra`.

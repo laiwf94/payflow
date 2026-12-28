@@ -113,6 +113,7 @@ class ReconcilerReferencesTest {
         margin,
         lookback,
         pageSize,
-        Duration.ofMinutes(5));
+        Duration.ofMinutes(5),
+        Duration.ofMinutes(1));
   }
 }

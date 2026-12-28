@@ -26,6 +26,9 @@ public enum OpsError {
   /** No event replay has that id. */
   EVENT_REPLAY_NOT_FOUND(404),
 
+  /** No reconciliation finding has that id. */
+  FINDING_NOT_FOUND(404),
+
   /** No operation at that path and method. */
   NOT_FOUND(404),
 
@@ -43,6 +46,9 @@ public enum OpsError {
 
   /** The event replay isn't in a state the action applies to, such as resuming a running one. */
   EVENT_REPLAY_STATE(409),
+
+  /** The finding is already resolved (to resolve it) or open (to reopen it). */
+  FINDING_STATE(409),
 
   /** The replay starts before the oldest events still kept ({@code payflow.outbox.retention}). */
   OUTSIDE_REPLAY_WINDOW(422);
