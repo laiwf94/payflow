@@ -29,10 +29,14 @@ import tools.jackson.databind.JsonNode;
  *       which the step retries rather than guesses at.
  * </ul>
  *
+ * <p>Its settlement report lists {@code settlementLines} of type {@code Settled} (a capture, with
+ * {@code grossCredit}) or {@code Refunded} (a refund, with {@code grossDebit}), paged with a {@code
+ * nextPageToken}; {@link #settlements} reads them as {@link SettlementLine}s.
+ *
  * <p>Timeouts, 5xx, 503 and 429 are classified by {@link HttpDependency} exactly as for the first
  * provider, so the rules for unknown outcomes don't depend on the provider.
  */
-final class HttpSecondaryPaymentGateway implements PaymentGateway {
+final class HttpSecondaryPaymentGateway implements PaymentGateway, SettlementReports {
 
   /** Its {@code refusalReasonCode}s, as the decline codes the first provider uses. */
   static final Map<String, String> DECLINE_CODES =
@@ -167,6 +171,67 @@ final class HttpSecondaryPaymentGateway implements PaymentGateway {
           }
           return new CallResult.Success<>(List.copyOf(out));
         });
+  }
+
+  @Override
+  public CallResult<SettlementPage> settlements(
+      Instant from, Instant to, String cursor, int limit) {
+    return http.call(
+        HttpMethod.GET,
+        null,
+        Map.of(),
+        u -> {
+          u.pathSegment("settlements")
+              .queryParam("from", from.toString())
+              .queryParam("to", to.toString())
+              .queryParam("pageSize", limit);
+          return cursor == null ? u : u.queryParam("pageToken", cursor);
+        },
+        (status, body) -> {
+          if (status >= 300) {
+            return rejected(body, "settlements_failed");
+          }
+          List<SettlementLine> lines = new ArrayList<>();
+          try {
+            for (JsonNode n : body.path("settlementLines")) {
+              lines.add(settlement(n));
+            }
+          } catch (IllegalStateException | IllegalArgumentException e) {
+            return new CallResult.Unknown<>("secondary returned an unreadable settlement line");
+          }
+          JsonNode next = body.path("nextPageToken");
+          return new CallResult.Success<>(
+              new SettlementPage(lines, next.isString() ? next.asString() : null));
+        });
+  }
+
+  /**
+   * One of its settlement lines.
+   *
+   * @throws IllegalStateException on a line that doesn't say what it is
+   */
+  static SettlementLine settlement(JsonNode n) {
+    String type = n.path("type").asString("");
+    boolean capture =
+        switch (type) {
+          case "Settled" -> true;
+          case "Refunded" -> false;
+          default -> throw new IllegalStateException("secondary provider sent line type " + type);
+        };
+    Instant booked = instant(n, "bookingDate");
+    if (booked == null) {
+      throw new IllegalStateException("secondary provider sent no bookingDate");
+    }
+    return new SettlementLine(
+        text(n, "lineId"),
+        capture ? SettlementLine.Kind.CAPTURE : SettlementLine.Kind.REFUND,
+        text(n, "paymentPspReference"),
+        capture ? null : text(n, "pspReference"),
+        text(n, "merchantReference"),
+        capture ? null : n.path("modificationMerchantReference").asString(null),
+        n.path(capture ? "grossCredit" : "grossDebit").asLong(0),
+        text(n, "currency"),
+        booked);
   }
 
   private CallResult<PaymentInfo> paymentAnswer(int status, JsonNode body) {

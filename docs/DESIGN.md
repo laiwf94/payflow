@@ -1858,6 +1858,71 @@ chunk that claims 2^60 bytes, bad chunk sizes and lengths, a head that never end
 interim answers, header or status line), a non-HTTP answer, and TLS with SNI checked on the server
 and a certificate for the wrong name. `AddressPolicyTest` covers every range.
 
+## Reconciling with the providers
+
+payflow's books say what each tender captured and what each refund gave back; the provider's
+settlement report says what it really booked. `reconcile/Reconciler` compares the two one UTC day
+at a time and writes every disagreement to `reconciliation_findings` (V55).
+
+**The provider's side.** Both simulated providers keep a settlement report: a line for every
+capture and every refund, timestamped when the money moved, listed by time range in pages with a
+cursor that names the last line read, so lines booked while the report is read are neither
+repeated nor skipped. The first provider answers `GET /sim/payments/settlements?from&to&limit&
+starting_after` with `{"data", "has_more", "next_cursor"}`; the second speaks its own dialect,
+`settlementLines` of type `Settled` (`grossCredit`) or `Refunded` (`grossDebit`) paged with a
+`nextPageToken`. Each adapter implements `SettlementReports` and hands back the same
+`SettlementLine`s. A line the adapter can't read makes the page unknown rather than skipped: a
+report with a hole in it would hide money. `settleAs` makes a simulator's report disagree with
+what its API confirmed, which is how the tests and the demo make a provider-side discrepancy.
+
+**A run.** Every 10 minutes each provider's due days are reconciled, oldest first: every day that
+ended at least `settle-after` (2 h) ago, back `lookback-days` (7), not already done.
+
+1. The day is claimed in `reconciliation_runs` with a lease (5 min), renewed after every page, so
+   two instances never read the same report and a run that dies frees its day. A failed run
+   releases its day at once; the next round tries again.
+2. The report is read for the day widened by `margin` (15 min) at each end, and stored in
+   `settlement_lines`, unique by provider, line id and reference, so a line read for a day's margin
+   is there, once, when the day next to it is reconciled. The references payflow sent are parsed
+   back into the tender (order id, and `-<position>` after the first tender) and, for a refund,
+   the refund id; a line whose reference is not payflow's keeps them null.
+3. One transaction compares three kinds of movement, each matched by the provider's id and the
+   reference payflow sent, never by amount or time:
+
+   | Movement | payflow's side | The report's side |
+   |---|---|---|
+   | capture | a tender's `captured_minor` | capture lines of its reference and provider payment id |
+   | refund | a succeeded refund share's amount | refund lines of its refund id and provider refund id |
+   | reversal | what the saga gave back undoing a failed order: the tender's `refunded_minor` less its succeeded shares | refund lines whose reference is `reverse-<provider payment id>` |
+
+   A movement payflow made that day with no line is `missing`. A line of that day that no movement
+   of payflow's explains is `extra`. A movement whose lines add up to another amount, or carry
+   another currency, is `mismatched`, whether it was the movement or the line that fell on the
+   day. A tender whose provider payment id payflow never learned (a lost capture answer that a
+   reversal later refunded) is matched by its reference alone.
+4. The run is recorded done, with the lines read, the movements compared and the findings, in the
+   same transaction as the findings.
+
+"That day" is a time on payflow's side too. `payments.captured_at` (V55) is stamped by a trigger
+from the row's own `updated_at` on the one write that moves `captured_minor` off zero, whichever
+code path makes it; a succeeded share is never updated again, so its `updated_at` is when it
+settled. Partial indexes hold both by time (V56, V57), live and archived, and each comparison reads
+the live and archive tables as one, so an order archived after its day still reconciles. Rows
+captured before V55 have no `captured_at`: they are never in a day's own list, but a line still
+finds them by reference. A reversal is compared on its tender's capture day, since the saga undoes
+a capture within its own run.
+
+**Each disagreement once.** A finding is keyed by provider, movement, kind and the movement's
+identity: the tender for a capture or reversal, the refund and tender for a share, the provider's
+id with the reference for an extra line. Reconciling a day again, or reaching a movement from the
+day of its capture and the day of its line, adds nothing. A line settled beyond the margin is
+`missing` on payflow's day and matched on its own; the finding stays for an operator to resolve.
+A stored line is never rewritten: providers correct a booked line with a new one, which the next
+read stores.
+
+`payflow_reconciliation_runs_total{provider,outcome}`, `payflow_reconciliation_lines_total` and
+`payflow_reconciliation_findings_total{provider,kind}` count what runs did.
+
 ## Operator actions
 
 Operators used to fix a stuck order with SQL. The operator API does the same few things through

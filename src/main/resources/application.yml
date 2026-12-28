@@ -112,6 +112,12 @@ payflow:
     # it back first. 0 archives every finished order without a running refund.
     after: ${PAYFLOW_ARCHIVE_AFTER:30d}
     enabled: ${PAYFLOW_ARCHIVE_ENABLED:true}
+  reconciliation:
+    # Every 10 minutes, compare each provider's settlement report with payflow's captures, refunds
+    # and reversals for every UTC day that ended at least settle-after ago (and the 7 before it, if
+    # missed), and record each disagreement in reconciliation_findings.
+    enabled: ${PAYFLOW_RECONCILIATION_ENABLED:true}
+    settle-after: ${PAYFLOW_RECONCILIATION_SETTLE_AFTER:2h}
   fields:
     # Encrypt each new order's shipping address with PAYFLOW_SECRET_KEYS; only the country stays
     # in the clear. Turn it off only while instances of a version that can't read encrypted

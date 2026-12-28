@@ -62,6 +62,21 @@ public final class PaymentProviders {
     return g;
   }
 
+  /**
+   * The settlement report of every provider that offers one, by name, for reconciliation. Both
+   * built-in adapters do; a provider whose adapter doesn't is left out and never reconciled.
+   */
+  public Map<String, SettlementReports> settlementReports() {
+    Map<String, SettlementReports> out = new LinkedHashMap<>();
+    byName.forEach(
+        (name, gateway) -> {
+          if (gateway instanceof SettlementReports reports) {
+            out.put(name, reports);
+          }
+        });
+    return out;
+  }
+
   public Set<String> names() {
     return Set.copyOf(byName.keySet());
   }

@@ -1,6 +1,10 @@
 package io.github.laiwf94.payflow.sim;
 
 import io.github.laiwf94.payflow.sim.PaymentProviderSimulator.Payment;
+import io.github.laiwf94.payflow.sim.PaymentProviderSimulator.Settlement;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -95,6 +99,37 @@ class PaymentSimulatorController {
             ResponseEntity.ok(
                 Map.<String, Object>of(
                     "data", list.toArray(PaymentProviderSimulator.Refund[]::new))));
+  }
+
+  /**
+   * The settlement report for {@code [from, to)}: {@code {"data": [...], "has_more": ...,
+   * "next_cursor": ...}}, where a page that has more names the cursor to pass as {@code
+   * starting_after} for the next.
+   */
+  @GetMapping("/settlements")
+  ResponseEntity<?> settlements(
+      @RequestParam String from,
+      @RequestParam String to,
+      @RequestParam(name = "starting_after", required = false) String startingAfter,
+      @RequestParam(defaultValue = "100") int limit) {
+    return responses.respond(
+        provider.settlements(instant(from, "from"), instant(to, "to"), startingAfter, limit),
+        page -> {
+          Map<String, Object> body = new LinkedHashMap<>();
+          body.put("data", page.data().toArray(Settlement[]::new));
+          body.put("has_more", page.nextCursor() != null);
+          body.put("next_cursor", page.nextCursor());
+          return ResponseEntity.ok(body);
+        });
+  }
+
+  /** An ISO-8601 instant from a query parameter, or a 400 naming the parameter. */
+  static Instant instant(String value, String name) {
+    try {
+      return Instant.parse(value);
+    } catch (DateTimeParseException e) {
+      throw new SimulatorException(400, "invalid_request", name + " must be an ISO-8601 instant");
+    }
   }
 
   @GetMapping

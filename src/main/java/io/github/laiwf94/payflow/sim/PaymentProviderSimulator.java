@@ -33,6 +33,12 @@ import java.util.function.UnaryOperator;
  * re-authorization lapse at a random moment before its advertised expiry, which {@code expiresAt}
  * doesn't show; {@link #expireNow} does the same on demand.
  *
+ * <p>Money that moves is settled: each capture and each refund adds a {@link Settlement} line,
+ * timestamped when it happened, and {@link #settlements} lists the lines of a time range page by
+ * page, as the providers' settlement and balance-transaction reports do. That listing is what a
+ * reconciliation compares its own records with. {@link #settleAs} makes the report disagree with
+ * what the provider confirmed, the way a provider's settlement can differ from its API's answer.
+ *
  * <p>{@link SimulatorSettings#honorIdempotencyKeys()} can switch key handling off, which models a
  * provider (or a proxy in between) that doesn't deduplicate. The orchestrator must still never
  * charge twice.
@@ -69,6 +75,38 @@ public final class PaymentProviderSimulator {
   /** One refund of a captured payment. {@code reference} is the caller's id for it. */
   public record Refund(String id, String paymentId, String reference, long amount) {}
 
+  /** Which way a settled line moves money: in for a capture, back out for a refund. */
+  public enum SettlementType {
+    CAPTURE,
+    REFUND
+  }
+
+  /**
+   * One line of the provider's settlement report: money a capture took or a refund gave back.
+   * {@code reference} is the payment's reference, as the caller sent it when authorizing; {@code
+   * refundId} and {@code refundReference} are set on refund lines only. {@code amount} is always
+   * positive; {@code type} gives the direction.
+   */
+  public record Settlement(
+      String id,
+      SettlementType type,
+      String paymentId,
+      String refundId,
+      String reference,
+      String refundReference,
+      long amount,
+      String currency,
+      Instant settledAt) {}
+
+  /**
+   * One page of {@link #settlements}: the lines in settlement order and, when more follow, the
+   * cursor that asks for them ({@code null} on the last page).
+   */
+  public record SettlementPage(List<Settlement> data, String nextCursor) {}
+
+  /** The most lines one page of {@link #settlements} returns. */
+  public static final int MAX_SETTLEMENT_PAGE = 1000;
+
   /** One applied operation, kept so tests and the demo can audit exactly what was charged. */
   public record LedgerEntry(String operation, String paymentId, String reference, long amount) {}
 
@@ -80,6 +118,7 @@ public final class PaymentProviderSimulator {
   private final String operations;
   private final String paymentIdPrefix;
   private final String refundIdPrefix;
+  private final String settlementIdPrefix;
   private final Faults faults;
   private final SimulatorSettings settings;
   private final Map<String, Payment> payments = new LinkedHashMap<>();
@@ -90,8 +129,13 @@ public final class PaymentProviderSimulator {
   private final Map<String, Instant> lapses = new HashMap<>();
 
   private final List<LedgerEntry> ledger = new ArrayList<>();
+
+  /** The settlement report, in the order the lines settled. */
+  private final List<Settlement> settled = new ArrayList<>();
+
   private long nextId = 1;
   private long nextRefundId = 1;
+  private long nextSettlementId = 1;
   private final Clock defaultClock;
   private Clock clock;
 
@@ -119,6 +163,7 @@ public final class PaymentProviderSimulator {
     this.operations = operations;
     this.paymentIdPrefix = paymentIdPrefix;
     this.refundIdPrefix = refundIdPrefix;
+    this.settlementIdPrefix = paymentIdPrefix + "st_";
     this.faults = faults;
     this.settings = settings;
     this.defaultClock = clock;
@@ -199,6 +244,7 @@ public final class PaymentProviderSimulator {
                   Payment c = with(p, Status.CAPTURED, amount, 0);
                   lapses.remove(p.id());
                   ledger.add(new LedgerEntry("capture", p.id(), p.reference(), amount));
+                  settle(SettlementType.CAPTURE, p, null, amount);
                   return c;
                 }));
   }
@@ -302,6 +348,7 @@ public final class PaymentProviderSimulator {
                           amount);
                   refunds.put(r.id(), r);
                   ledger.add(new LedgerEntry("refund", p.id(), p.reference(), amount));
+                  settle(SettlementType.REFUND, p, r, amount);
                   return r;
                 },
                 r -> r));
@@ -321,6 +368,89 @@ public final class PaymentProviderSimulator {
 
   public synchronized List<Refund> refundsFor(String paymentId) {
     return refunds.values().stream().filter(r -> r.paymentId().equals(paymentId)).toList();
+  }
+
+  /**
+   * The settlement lines that settled at or after {@code from} and before {@code to}, in settlement
+   * order, at most {@code limit} of them. {@code startingAfter} is the {@link
+   * SettlementPage#nextCursor()} of the page before, or {@code null} for the first page: the id of
+   * the last line that page held, so a page never repeats or skips a line, however many lines
+   * settle while the report is being read.
+   */
+  public Simulated<SettlementPage> settlements(
+      Instant from, Instant to, String startingAfter, int limit) {
+    if (from == null || to == null || !from.isBefore(to)) {
+      throw new SimulatorException(400, "invalid_request", "from must be before to");
+    }
+    if (limit < 1 || limit > MAX_SETTLEMENT_PAGE) {
+      throw new SimulatorException(
+          400, "invalid_request", "limit must be 1-" + MAX_SETTLEMENT_PAGE);
+    }
+    return faults.run(
+        op("settlements"),
+        () -> {
+          synchronized (this) {
+            int start = 0;
+            if (startingAfter != null) {
+              start = indexOfSettlement(startingAfter) + 1;
+              if (start == 0) {
+                throw new SimulatorException(404, "not_found", "no such settlement line");
+              }
+            }
+            List<Settlement> page = new ArrayList<>();
+            boolean more = false;
+            for (int i = start; i < settled.size(); i++) {
+              Settlement s = settled.get(i);
+              if (s.settledAt().isBefore(from) || !s.settledAt().isBefore(to)) {
+                continue;
+              }
+              if (page.size() == limit) {
+                more = true;
+                break;
+              }
+              page.add(s);
+            }
+            return new SettlementPage(
+                List.copyOf(page), more ? page.get(page.size() - 1).id() : null);
+          }
+        });
+  }
+
+  /** The whole settlement report, in settlement order. */
+  public synchronized List<Settlement> settled() {
+    return List.copyOf(settled);
+  }
+
+  /**
+   * Makes the settlement report show {@code amount} for every line of payment {@code paymentId} of
+   * {@code type}, whatever the provider confirmed when the money moved: a settlement that disagrees
+   * with the API's answer, which only a reconciliation would notice. Returns how many lines
+   * changed.
+   */
+  public synchronized int settleAs(String paymentId, SettlementType type, long amount) {
+    if (amount <= 0) {
+      throw new IllegalArgumentException("a settled amount is positive");
+    }
+    int changed = 0;
+    for (int i = 0; i < settled.size(); i++) {
+      Settlement s = settled.get(i);
+      if (s.paymentId().equals(paymentId) && s.type() == type) {
+        settled.set(
+            i,
+            new Settlement(
+                s.id(),
+                s.type(),
+                s.paymentId(),
+                s.refundId(),
+                s.reference(),
+                s.refundReference(),
+                amount,
+                s.currency(),
+                s.settledAt()));
+        changed++;
+      }
+    }
+    return changed;
   }
 
   /** Every payment ever created for a reference, oldest first. */
@@ -353,9 +483,34 @@ public final class PaymentProviderSimulator {
     idempotency.clear();
     lapses.clear();
     ledger.clear();
+    settled.clear();
     clock = defaultClock;
     nextId = 1;
     nextRefundId = 1;
+    nextSettlementId = 1;
+  }
+
+  private void settle(SettlementType type, Payment p, Refund r, long amount) {
+    settled.add(
+        new Settlement(
+            settlementIdPrefix + String.format("%08d", nextSettlementId++),
+            type,
+            p.id(),
+            r == null ? null : r.id(),
+            p.reference(),
+            r == null ? null : r.reference(),
+            amount,
+            p.currency(),
+            clock.instant()));
+  }
+
+  private int indexOfSettlement(String id) {
+    for (int i = 0; i < settled.size(); i++) {
+      if (settled.get(i).id().equals(id)) {
+        return i;
+      }
+    }
+    return -1;
   }
 
   /** The fault-plan operation {@code name} of this provider, such as {@code payment.capture}. */

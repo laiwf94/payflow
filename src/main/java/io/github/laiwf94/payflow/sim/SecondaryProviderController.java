@@ -2,6 +2,8 @@ package io.github.laiwf94.payflow.sim;
 
 import io.github.laiwf94.payflow.sim.PaymentProviderSimulator.Payment;
 import io.github.laiwf94.payflow.sim.PaymentProviderSimulator.Refund;
+import io.github.laiwf94.payflow.sim.PaymentProviderSimulator.Settlement;
+import io.github.laiwf94.payflow.sim.PaymentProviderSimulator.SettlementType;
 import io.github.laiwf94.payflow.sim.PaymentProviderSimulator.Status;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -180,6 +182,37 @@ class SecondaryProviderController {
         SecondaryProviderController::error);
   }
 
+  /**
+   * The settlement report for {@code [from, to)}, in this provider's dialect: {@code
+   * {"settlementLines": [...], "nextPageToken": ...}}, the token absent on the last page and passed
+   * back as {@code pageToken} for the next. Each line's {@code type} is {@code Settled} for a
+   * capture or {@code Refunded} for a refund, with {@code grossCredit} or {@code grossDebit}.
+   */
+  @GetMapping("/settlements")
+  ResponseEntity<?> settlements(
+      @RequestParam String from,
+      @RequestParam String to,
+      @RequestParam(required = false) String pageToken,
+      @RequestParam(defaultValue = "100") int pageSize) {
+    return responses.respond(
+        provider.settlements(
+            PaymentSimulatorController.instant(from, "from"),
+            PaymentSimulatorController.instant(to, "to"),
+            pageToken,
+            pageSize),
+        page -> {
+          Map<String, Object> body = new LinkedHashMap<>();
+          body.put(
+              "settlementLines",
+              page.data().stream().map(SecondaryProviderController::settlement).toList());
+          if (page.nextCursor() != null) {
+            body.put("nextPageToken", page.nextCursor());
+          }
+          return ResponseEntity.ok(body);
+        },
+        SecondaryProviderController::error);
+  }
+
   @GetMapping
   ResponseEntity<?> find(@RequestParam String merchantReference) {
     return responses.respond(
@@ -243,6 +276,23 @@ class SecondaryProviderController {
     body.put("paymentPspReference", r.paymentId());
     body.put("merchantReference", r.reference());
     body.put("amount", Map.of("value", r.amount()));
+    return body;
+  }
+
+  static Map<String, Object> settlement(Settlement s) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("lineId", s.id());
+    boolean capture = s.type() == SettlementType.CAPTURE;
+    body.put("type", capture ? "Settled" : "Refunded");
+    body.put("pspReference", capture ? s.paymentId() : s.refundId());
+    body.put("paymentPspReference", s.paymentId());
+    body.put("merchantReference", s.reference());
+    if (!capture) {
+      body.put("modificationMerchantReference", s.refundReference());
+    }
+    body.put(capture ? "grossCredit" : "grossDebit", s.amount());
+    body.put("currency", s.currency());
+    body.put("bookingDate", s.settledAt().toString());
     return body;
   }
 
