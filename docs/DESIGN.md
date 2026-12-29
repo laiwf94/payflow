@@ -2880,6 +2880,49 @@ CHANGELOG.md lists what changed, under "Unreleased" until a tag names the versio
 release notes link to it. `PAYFLOW_IMAGE` points the compose stack at a published image, so
 `examples/demo.sh` and `examples/rolling-restart.py` run unchanged against a release.
 
+### Deploying to Kubernetes
+
+`deploy/kubernetes` splits a deploy into two steps: a Job that migrates, then a Deployment that
+serves. Migrating on start is fine for one instance, but in a rollout every new pod would race for
+Flyway's lock, a slow migration would count against each pod's startup probe, and a migration that
+fails would leave pods crash-looping instead of one failed Job with its log. So `payflow migrate`
+(`schema.MigrateApplication`) starts a context with only `DataSourceAutoConfiguration` and
+`FlywayAutoConfiguration`, from the same `application.yml`, runs `migrate()`, logs how many
+migrations it applied and the version the schema is at, closes the pool and returns; a failure
+ends `main` with an exception and status 1. It reads `PAYFLOW_DB_URL`, `PAYFLOW_DB_USER` and
+`PAYFLOW_DB_PASSWORD` and nothing else, so the Job is given no other secret. On an empty database
+it takes about 2 s for the 58 migrations.
+
+The service gets `PAYFLOW_MIGRATE_ON_START=false` from the ConfigMap. `SchemaConfig` then replaces
+Flyway's migration with `validateWithResult()`: a pending migration, a failed one or a changed
+checksum stops the start with a message naming `payflow migrate`, and nothing is applied, so a pod
+of a new version can't serve on a schema that isn't ready for it. Flyway's default
+`ignoreMigrationPatterns` (`*:future`) lets a schema that a newer release has already migrated
+pass, which is what an old pod sees during the rollout; the expand and contract rule in
+"Migrations on a live table" is what makes that safe. Unset, the setting is `true` and the
+service migrates on start as before, so `docker compose` and a plain `java -jar` are unchanged.
+
+The Deployment runs two pods, rolls with `maxSurge: 1, maxUnavailable: 0` and has a
+PodDisruptionBudget of one, so a rollout or a node drain never leaves fewer than two ready, or one
+during a drain. Probes use the endpoints the service already has for this: the startup and
+liveness probes `/livez`, which depends on nothing, and readiness `/readyz`, which is the
+database only, so a Kafka outage doesn't empty the Service. On termination a 5 s `preStop` sleep
+lets endpoints drop the pod before `SIGTERM`; Spring's graceful shutdown phase (30 s at most, the
+saga worker's 5 s grace inside it, see "Stopping cleanly") then fits inside the 45 s
+`terminationGracePeriodSeconds`. Pods run as uid 65532, the distroless image's `nonroot`, with
+a read-only root filesystem and an `emptyDir` for Tomcat's `/tmp`, no service account token, no
+privilege escalation, every capability dropped and the runtime's default seccomp profile. Memory
+requests equal limits; the image's `MaxRAMPercentage=75` sizes the heap from the limit. Under
+those constraints (Docker with `--read-only`, `--user 65532`, `--cap-drop ALL` and a 768 MiB
+limit, the ConfigMap's variables, 29 Dec 2026) the Job's run took 2.3 s in 256 MiB, the service
+was ready about 5 s after start, completed an order through the fake providers at 265 MiB
+resident, and stopped on `SIGTERM` in 1.4 s.
+
+The Service publishes port 8080 only; metrics and the operator API stay on each pod's 8081. The
+image is set once, in the `image/` component, and `KubernetesManifestsTest` keeps its tag on the
+build's version. The fake providers in `simulator/` are one pod, since their ledgers are in
+memory.
+
 ## Measuring
 
 A benchmark number is only useful next to the number it is compared with, so `bench/run.sh` is

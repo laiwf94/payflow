@@ -1,0 +1,11 @@
+# Applies the database migrations and exits; run it to completion before rolling app/:
+#   kubectl delete job payflow-migrate --ignore-not-found
+#   kubectl apply -k deploy/kubernetes/migrate
+#   kubectl wait --for=condition=complete job/payflow-migrate --timeout=10m
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../config
+  - job.yaml
+components:
+  - ../image

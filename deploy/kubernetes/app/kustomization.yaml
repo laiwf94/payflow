@@ -1,0 +1,12 @@
+# The service: apply it once the migrate Job has completed.
+#   kubectl apply -k deploy/kubernetes/app
+#   kubectl rollout status deployment/payflow --timeout=10m
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../config
+  - deployment.yaml
+  - service.yaml
+  - pdb.yaml
+components:
+  - ../image

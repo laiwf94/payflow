@@ -1,0 +1,114 @@
+# The service. Instances don't migrate (PAYFLOW_MIGRATE_ON_START=false in the ConfigMap), so roll
+# this only after the migrate Job for the same image has completed; a pod that finds the schema
+# behind refuses to start and the rollout waits, with every old pod still serving.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payflow
+  labels:
+    app.kubernetes.io/name: payflow
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: payflow
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: payflow
+      app.kubernetes.io/component: api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # One new pod at a time, and never fewer ready pods than replicas.
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: payflow
+        app.kubernetes.io/component: api
+        app.kubernetes.io/part-of: payflow
+    spec:
+      automountServiceAccountToken: false
+      # preStop (5 s for endpoints to drop the pod) plus Spring's graceful shutdown, which lets
+      # requests in progress finish and the saga worker hand its leases back (at most 30 s, and
+      # payflow.saga.shutdown-grace is 5 s of that), with time to spare before SIGKILL.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: payflow
+              app.kubernetes.io/component: api
+      containers:
+        - name: payflow
+          image: payflow
+          ports:
+            - name: http
+              containerPort: 8080
+            # Metrics (/actuator/prometheus) and the operator API (/ops); not in the Service.
+            - name: management
+              containerPort: 8081
+          envFrom:
+            - configMapRef:
+                name: payflow
+            - secretRef:
+                name: payflow
+          # The JVM takes 75% of the limit for its heap (the image's MaxRAMPercentage). Requests
+          # equal to the memory limit, so the scheduler never places more than a node can hold.
+          resources:
+            requests:
+              cpu: "1"
+              memory: 768Mi
+            limits:
+              memory: 768Mi
+          # /livez answers once the process is up and never depends on the database or Kafka;
+          # /readyz is the database only, so a Kafka outage doesn't take every pod out of the
+          # Service (orders are still taken, their events wait in the outbox).
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          lifecycle:
+            # Endpoints and load balancers drop a terminating pod a moment after it starts
+            # terminating; until then requests still arrive, so keep serving them.
+            preStop:
+              sleep:
+                seconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # Tomcat's work directory.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi

@@ -25,6 +25,13 @@ notes on GitHub link here.
 
 ### Added
 
+- Kubernetes manifests in `deploy/kubernetes` (#33): kustomize bases for a migration Job, the
+  service (Deployment with startup, liveness and readiness probes, requests and limits, a
+  hardened pod, a Service and a PodDisruptionBudget, sharing one ConfigMap) and the fake
+  providers, with the image set in one place. CI renders and validates them with kubeconform.
+- `payflow migrate` (#33) applies the database migrations and exits, with only a connection pool
+  and Flyway started. `PAYFLOW_MIGRATE_ON_START=false` makes the service check the schema instead
+  of migrating it, refusing to start until `payflow migrate` has run; the default is unchanged.
 - `EventsEndToEndTest` (#32): on the packaged jar with the WAL relay, a week of events replayed
   into a fresh consumer (paused and resumed on its cursor), the process killed with `SIGKILL`
   while the relay holds a batch Kafka hasn't acknowledged and resuming from the last confirmed

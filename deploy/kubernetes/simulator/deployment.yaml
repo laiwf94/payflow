@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payflow-simulator
+  labels:
+    app.kubernetes.io/name: payflow
+    app.kubernetes.io/component: simulator
+    app.kubernetes.io/part-of: payflow
+spec:
+  # One instance: the fake providers keep their ledgers in memory.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: payflow
+      app.kubernetes.io/component: simulator
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: payflow
+        app.kubernetes.io/component: simulator
+        app.kubernetes.io/part-of: payflow
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: simulator
+          image: payflow
+          args: ["simulator"]
+          ports:
+            - name: http
+              containerPort: 8090
+          env:
+            - name: PAYFLOW_PORT
+              value: "8090"
+            # The key payflow's dependency API keys must match.
+            - name: PAYFLOW_SIMULATOR_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: payflow
+                  key: PAYFLOW_SIMULATOR_KEY
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              memory: 384Mi
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

@@ -136,6 +136,34 @@ or the rolling restart against a published image instead of a local build, set
 `PAYFLOW_IMAGE=ghcr.io/laiwf94/payflow:X.Y.Z` and start the stack with `--no-build`. What changed
 in each version is in [CHANGELOG.md](CHANGELOG.md).
 
+On Kubernetes, `deploy/kubernetes` has kustomize bases for a migration Job (`migrate/`), the
+service (`app/`: a Deployment of two, its Service on port 80, a PodDisruptionBudget and the shared
+ConfigMap in `config/`) and the fake providers for a trial (`simulator/`). Edit the addresses in
+`config/configmap.yaml`, pick the image in `image/` (`kustomize edit set image
+payflow=ghcr.io/laiwf94/payflow:X.Y.Z`), create the Secret, then migrate before each rollout:
+
+```console
+$ kubectl create secret generic payflow \
+    --from-literal=PAYFLOW_DB_PASSWORD=... --from-literal=PAYFLOW_API_KEYS='acme:<hash>' \
+    --from-literal=PAYFLOW_CURSOR_SECRETS="$(openssl rand -base64 32)" \
+    --from-literal=PAYFLOW_SECRET_KEYS="k1:$(openssl rand -base64 32)" \
+    --from-literal=PAYFLOW_DEPENDENCIES_PAYMENT_API_KEY=... # and each other dependency's key
+$ kubectl delete job payflow-migrate --ignore-not-found
+$ kubectl apply -k deploy/kubernetes/migrate
+$ kubectl wait --for=condition=complete job/payflow-migrate --timeout=10m
+$ kubectl apply -k deploy/kubernetes/app
+$ kubectl rollout status deployment/payflow
+```
+
+The Job runs `payflow migrate`, which applies the migrations and exits 0, or non-zero if one
+failed, starting nothing but a connection pool and Flyway; it gets only the database settings.
+The service runs with `PAYFLOW_MIGRATE_ON_START=false`, so an instance only checks that the
+schema has every migration it knows and refuses to start if not; a schema a newer version has
+already migrated is fine. Outside Kubernetes the default, `true`, keeps migrating on start. Pods
+run as the image's non-root user on a read-only root filesystem with every capability dropped,
+roll one at a time without going below two ready, and get 45 s to drain on `SIGTERM`. Port 8081
+(metrics and the operator API) is not in the Service; restrict it with a NetworkPolicy.
+
 Behind more than one instance, set `PAYFLOW_CURSOR_SECRETS` (at least 32 characters, the same
 everywhere) so a listing cursor issued by one instance is accepted by the next. Set
 `PAYFLOW_SECRET_KEYS` too, also the same everywhere: it encrypts webhook signing secrets and
@@ -362,6 +390,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 | Money and stock under chaos | jqwik generates failure rates for every call to the four dependencies (two payment providers, each failing on its own, inventory and shipping), whether the payment providers honour idempotency keys, orders of `acme` and `globex` in EUR and USD with one to three lines (a sku may sit on two lines at two prices) paid by one to three tenders (cards that may decline, and gift cards) routed by the real router to either provider, bad addresses, scarce stock and cancels, crash points inside the saga, refund and timer workers, manual-capture orders asked to capture at random moments, short hold windows and authorization lifetimes with holds that lapse early, up to four bursts of amount, line and full refunds whose requests start together on their own threads and race for the same orders, split by a random allocation policy, and tenders refunded directly at the provider so that shares are refused. After everything settles, both providers' own ledgers must show: every order terminal, completed orders charged exactly their amount once, each tender its share, failed and cancelled orders holding nothing on any tender, no tender authorized or captured twice, each tender routed where the rules say and unknown to the other provider, each refund's shares in its policy's order, within each tender's capture, each made once at its tender's provider or refused only by a tender refunded outside payflow, and the refund `SUCCEEDED`, `PARTIALLY_FAILED` or `FAILED` as they say, each provider's ledger balancing, each line refund that returned money restocked once with exactly its lines, line refunds adding up to what their units cost, every refusal justified by what was refunded or given up in the end, stock held equal to what shipped orders bought less what refunds returned, each order's events a legal path, no capture above its authorization or on a lapsed hold, manual orders captured only on request and each tender extended at most once, every refused capture refusable at that moment, every cancel nobody asked for made by a hold timer, no timer left behind, each tender agreeing with the provider's status for its payment, and each refund's `refund.created` and then `refund.succeeded` or `refund.failed` event exactly once, with the order's change right after any refund that returned money. 200 tries on every push and 10,000 nightly (`-PchaosTries=N`). Deliberately broken versions of the saga and the refunds fail it. |
 | Killing the process | The packaged jar runs as a child process and is killed with `SIGKILL` once while an authorization is in flight and once after the provider captured but before the service heard back. It completes with one authorization, one capture and one shipment. |
 | Crashing inside merged paths | The worker is killed at every crash point an order passes, one at a time: inside the claim before the tenders are read, after the claim, before and after each step, inside each step's transition before it commits, and after it commits. Orders with one tender, two tenders and a declined second tender, with the provider's key handling on and off (132 cases). Each order ends exactly as an uncrashed one: same state, events, tenders, money at the provider, stock and shipment. |
+| Migrating apart from the service | `payflow migrate` on an empty database applies every shipped migration and a second run applies none, without importing a key or starting a web server; the packaged jar does it from `PAYFLOW_DB_*` alone with exit status 0, and exits non-zero against a database it can't reach. With `PAYFLOW_MIGRATE_ON_START=false` the service refuses an empty schema and one stopped part way, applying nothing, starts on a current one, and starts on one a newer release has migrated further. `KubernetesManifestsTest` holds `deploy/kubernetes` to the service: every variable is one it reads (provider URLs bound as the service binds them), probes and ports are its own, the Service and PodDisruptionBudget select only the API pods, rollouts keep every replica, the grace period covers the drain, every pod is hardened, and the image tag is the build's version; CI renders each base and validates it with kubeconform. |
 | Stopping the process | The packaged jar is stopped with `SIGTERM` while an authorization is in flight (it finishes and the lease is released) and while a capture outlasts the shutdown grace (the lease is fenced and expired). With a 90 s lease, the next instance resumes on its first poll and completes with one authorization and one capture. In-process tests cover draining, the deadline, and claims made while stopping. |
 | Database and broker outages | The packaged jar on a Postgres and a Redpanda of its own, under 25 orders a second (a tenth declined, a tenth undeliverable, a tenth cancelled at once, a tenth refunded once complete, the provider taking 100 ms a call), with Postgres and then Redpanda frozen with `docker pause` for 30 s each. The client sends each order again under its key after a 503 or a time-out. Readiness answers 503 while the database is frozen and 200 again within seconds of its return; while the broker is frozen it stays ready, every order is accepted and orders keep completing with their events queued in the outbox. Afterwards every order exists once and ends where its kind says, and against the simulators' books: completed orders authorized and captured once for their amount, failed and cancelled ones keeping no money and no open hold, refunded ones refunded once in full, stock conserved and held only for orders that kept their goods, live shipments only for those, no lease or timer left, and every order's events in the timeline once each, in order, under the outbox's sequence numbers, as a legal path ending in the order's state. |
 | Lost answers | Every money-moving call is applied by the provider and its answer lost, over real HTTP with real read timeouts, with the provider's key handling on and off. A line refund's restock is lost before and after the inventory applies it: the money goes back once and the stock comes back once. |
@@ -415,7 +444,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 All of it runs against real Postgres and Redpanda through Testcontainers.
 
 ```console
-$ ./gradlew check          # format, Error Prone, 1185 tests, 90% line coverage floor (currently 95%), log scan, event contract
+$ ./gradlew check          # format, Error Prone, 1196 tests, 90% line coverage floor (currently 95%), log scan, event contract
 $ ./bench/run.sh           # end-to-end benchmark: 5 runs per rate, median and spread
 $ ./bench/compare.py A B   # diff two benchmark results, flagging what is beyond the noise
 $ ./bench/timers.sh        # 10,000 timers due in one second, three instances

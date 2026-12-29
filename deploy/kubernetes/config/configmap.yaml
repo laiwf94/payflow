@@ -1,0 +1,27 @@
+# Settings that aren't secret, shared by the migrate Job and the service. Edit the addresses for
+# your cluster. The secret ones live in the Secret "payflow", which you create yourself (see
+# README.md, "Kubernetes"): PAYFLOW_DB_PASSWORD, PAYFLOW_API_KEYS, PAYFLOW_CURSOR_SECRETS,
+# PAYFLOW_SECRET_KEYS, PAYFLOW_OPERATOR_KEYS and each dependency's API key.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payflow
+  labels:
+    app.kubernetes.io/name: payflow
+    app.kubernetes.io/part-of: payflow
+data:
+  PAYFLOW_DB_URL: jdbc:postgresql://postgres:5432/payflow
+  PAYFLOW_DB_USER: payflow
+  PAYFLOW_KAFKA_BOOTSTRAP: kafka:9092
+  # The migrate Job applies migrations before the Deployment rolls; instances only check that the
+  # schema has every migration they know, and refuse to start if it hasn't.
+  PAYFLOW_MIGRATE_ON_START: "false"
+  # Metrics and the operator API listen on 8081 on the pod network, for Prometheus and operators;
+  # the Service exposes only 8080. Limit who can reach 8081 with a NetworkPolicy.
+  PAYFLOW_MANAGEMENT_ADDRESS: 0.0.0.0
+  # The providers. These point at the fake ones in simulator/; replace them with real ones.
+  PAYFLOW_SIMULATOR_ENABLED: "false"
+  PAYFLOW_DEPENDENCIES_PAYMENT_BASE_URL: http://payflow-simulator:8090/sim/payments
+  PAYFLOW_DEPENDENCIES_SECONDARY_BASE_URL: http://payflow-simulator:8090/sim/secondary/payments
+  PAYFLOW_DEPENDENCIES_INVENTORY_BASE_URL: http://payflow-simulator:8090/sim/inventory/reservations
+  PAYFLOW_DEPENDENCIES_SHIPPING_BASE_URL: http://payflow-simulator:8090/sim/shipping/shipments

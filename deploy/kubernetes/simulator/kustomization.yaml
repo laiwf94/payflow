@@ -1,0 +1,9 @@
+# The fake providers the ConfigMap points at, for trying payflow out and for the smoke test. Not
+# for production: replace the provider URLs in the ConfigMap instead.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+  - service.yaml
+components:
+  - ../image

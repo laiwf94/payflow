@@ -114,6 +114,8 @@ tasks.test {
     inputs.file("docs/runbook.md")
     inputs.file("docker-compose.yml")
     inputs.file(".github/workflows/ci.yml")
+    // KubernetesManifestsTest checks the manifests against the service they deploy.
+    inputs.dir("deploy")
     maxHeapSize = "1g"
     // LogScanListener reads every log line the suite writes and reports any personal value or key
     // material it finds there, one report per test JVM; a leak, or no report at all, fails the task.

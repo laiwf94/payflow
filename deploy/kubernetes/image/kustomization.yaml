@@ -1,0 +1,9 @@
+# The payflow image every part runs, in one place. Pick a release with
+#   kustomize edit set image payflow=ghcr.io/laiwf94/payflow:X.Y.Z   (run in this directory)
+# or point it at an image of your own; KubernetesManifestsTest keeps the tag on the build's version.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+images:
+  - name: payflow
+    newName: ghcr.io/laiwf94/payflow
+    newTag: "0.2.0"

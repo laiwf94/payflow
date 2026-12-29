@@ -81,6 +81,28 @@ jobs:
             -v "$PWD/monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro" \
             "$PROMETHEUS" check config /etc/prometheus/prometheus.yml
 
+  # The manifests in deploy/kubernetes as kustomize renders them, against the Kubernetes API's own
+  # schemas. KubernetesManifestsTest in check holds them to the service they deploy.
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      KUBECONFORM: https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz
+      KUBECONFORM_SHA256: c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kubeconform
+        run: |
+          curl -sSfL -o kubeconform.tar.gz "$KUBECONFORM"
+          echo "$KUBECONFORM_SHA256  kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf kubeconform.tar.gz kubeconform
+      - name: Render and validate
+        run: |
+          for part in migrate app simulator; do
+            kubectl kustomize "deploy/kubernetes/$part" > "$part.yaml"
+            ./kubeconform -strict -summary -kubernetes-version 1.34.0 "$part.yaml"
+          done
+
   audit:
     runs-on: ubuntu-latest
     steps:

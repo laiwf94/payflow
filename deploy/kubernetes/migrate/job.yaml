@@ -1,0 +1,69 @@
+# `payflow migrate`: Flyway against PAYFLOW_DB_*, nothing else, then exit 0 (or non-zero, and the
+# Job retries). A Job's pod template can't change, so delete the finished Job before applying the
+# next version's. Two at once are safe: Flyway's lock serializes them.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: payflow-migrate
+  labels:
+    app.kubernetes.io/name: payflow
+    app.kubernetes.io/component: migrate
+    app.kubernetes.io/part-of: payflow
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 1800
+  # Kept a day after it finishes, so its log can still be read.
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: payflow
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: payflow
+          args: ["migrate"]
+          # Only the database settings: the Job doesn't need, and isn't given, any other secret.
+          env:
+            - name: PAYFLOW_DB_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: payflow
+                  key: PAYFLOW_DB_URL
+            - name: PAYFLOW_DB_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: payflow
+                  key: PAYFLOW_DB_USER
+            - name: PAYFLOW_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: payflow
+                  key: PAYFLOW_DB_PASSWORD
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
