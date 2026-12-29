@@ -1949,6 +1949,43 @@ the age keeps growing. `payflow_reconciliation_oldest_open_finding_age_seconds` 
 long enough for the provider to book a late line or a correction, short enough that a weekly
 payout isn't paid out on books nobody checked.
 
+### Events and reconciliation end to end
+
+`EventsEndToEndTest` runs week 10's pieces together on the packaged jar, in a child process with
+`relay.mode=wal`, against a Postgres and a Redpanda of its own, in about a minute:
+
+1. **A week replayed into a fresh consumer.** Six real orders run through the saga, and their
+   events become the templates for a week: 224 copies under new order and event ids, four every
+   three hours from 166 hours ago, plus three older than the replay window. They are written one
+   transaction per event, as the service writes them, and the WAL relay publishes them like any
+   others (the service can only write events at the present time, and a replay selects by when an
+   event was written). An operator asks for the window's start, a minute in, to now, at 400
+   events/s; the replay is paused once it has sent 200, holds its cursor while paused, and carries
+   on from it when resumed. A consumer group that never read the live stream then reads exactly
+   the 1,150 events of the range, each once, each order's in sequence, with the live stream's key,
+   value and type plus `replay-id`, and none from outside the window. It takes 4.7-4.9 s, never
+   less than the rate allows.
+2. **The relay killed mid-batch.** 750 events of 150 orders (each order's spread over five
+   rounds) go through and are confirmed. Redpanda is then frozen with `docker pause` and 750 more
+   are written; once the server has streamed at least a batch's worth (100) of them to the relay,
+   which is waiting for Kafka, and while none of them is confirmed or in Kafka, the process gets
+   `SIGKILL`. Redpanda is let go, and the next process takes the lock, finds its slot (no new
+   slot, no second drain) and streams from the last confirmed position. Every event arrives;
+   nothing confirmed before the kill arrives twice; each order's events, duplicates dropped, are
+   in sequence. Only events of the unconfirmed batch can come twice: between 0 and 2 did in six runs,
+   the ones the frozen broker had taken off the socket before the kill and appended once thawed.
+3. **A mismatch found and resolved.** The provider books the six orders yesterday (the
+   simulator's clock is a day behind) and payflow's `captured_at` is moved back a day to match,
+   since only a day that has ended is reconciled. Before the second process starts, `settleAs`
+   books the first order's capture at 24.00 instead of 25.00. That process reconciles yesterday
+   (`settle-after` and `margin` 0 so the test needn't wait) and finds exactly one finding: a
+   `mismatched` capture of that order, 2500 against 2400, with the provider's payment id.
+   `payflow_reconciliation_open_findings{provider="primary"}` reads 1. An operator resolves it as
+   `corrected` with a reason and a request id; the finding shows its one action, the open listing
+   is empty, the gauge reads 0, and later rounds leave the day and its finding alone.
+
+At the end every event in the outbox, seeded or not, is checked against its published schema.
+
 ## Operator actions
 
 Operators used to fix a stuck order with SQL. The operator API does the same few things through

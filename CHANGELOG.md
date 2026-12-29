@@ -25,6 +25,11 @@ notes on GitHub link here.
 
 ### Added
 
+- `EventsEndToEndTest` (#32): on the packaged jar with the WAL relay, a week of events replayed
+  into a fresh consumer (paused and resumed on its cursor), the process killed with `SIGKILL`
+  while the relay holds a batch Kafka hasn't acknowledged and resuming from the last confirmed
+  position, and a short-booked capture found by the reconciler and resolved through the operator
+  API. DESIGN.md, "Events and reconciliation end to end", has what it checks and the numbers.
 - Working reconciliation findings through the operator API (#32): `GET /ops/reconciliation/findings`
   lists them oldest first (open by default, by provider and kind, paged with a cursor), and
   `POST .../{id}/resolve` (`corrected`, `written_off` or `not_an_error`, with a reason) and
