@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -245,6 +246,51 @@ class KubernetesManifestsTest {
     assertThat(Duration.ofSeconds(grace))
         .as("preStop plus Spring's graceful shutdown phase fit before SIGKILL")
         .isGreaterThan(Duration.ofSeconds(preStop).plus(SHUTDOWN_PHASE));
+  }
+
+  /**
+   * Kubernetes gives each pod Docker-link variables for every Service in its namespace: for the
+   * Service "payflow" on port 80, PAYFLOW_PORT=tcp://10.96.0.12:80 among others. Any of them that
+   * the service reads would override its setting with an address, so every pod turns them off.
+   */
+  @Test
+  void noPodGetsServiceLinkVariablesTheServiceWouldRead() throws IOException {
+    Manifests k8s = load();
+    Set<String> read = placeholders();
+    Set<String> clashes = new TreeSet<>();
+    k8s.objects()
+        .forEach(
+            (id, o) -> {
+              if (!id.startsWith("Service/")) {
+                return;
+              }
+              String prefix =
+                  ((String) map(o.get("metadata")).get("name"))
+                      .toUpperCase(Locale.ROOT)
+                      .replace('-', '_');
+              List<String> injected =
+                  new ArrayList<>(List.of(prefix + "_SERVICE_HOST", prefix + "_PORT"));
+              for (Object p : list(map(o.get("spec")).get("ports"))) {
+                Map<String, Object> port = map(p);
+                String tcp = prefix + "_PORT_" + port.get("port") + "_TCP";
+                injected.addAll(List.of(tcp, tcp + "_PROTO", tcp + "_PORT", tcp + "_ADDR"));
+                if (port.get("name") != null) {
+                  injected.add(
+                      prefix
+                          + "_SERVICE_PORT_"
+                          + ((String) port.get("name")).toUpperCase(Locale.ROOT).replace('-', '_'));
+                }
+              }
+              injected.stream().filter(read::contains).forEach(clashes::add);
+            });
+    assertThat(clashes)
+        .as("the Service payflow's link variables include PAYFLOW_PORT")
+        .contains("PAYFLOW_PORT");
+    for (Map<String, Object> pod : k8s.podSpecs()) {
+      assertThat(pod)
+          .as("a pod that would get %s turns service links off", clashes)
+          .containsEntry("enableServiceLinks", false);
+    }
   }
 
   @Test

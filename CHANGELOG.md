@@ -487,6 +487,9 @@ notes on GitHub link here.
 
 ### Fixed
 
+- The Kubernetes pods turn service links off (#33). Kubernetes set `PAYFLOW_PORT=tcp://...:80`
+  from the Service `payflow` in every pod of the namespace, and the service refused to start on
+  that value; the kind smoke test found it.
 - Event timestamps (`occurred_at`, `authorization_expires_at`) lost their seconds on a whole
   minute, `2026-11-15T07:00Z`, which RFC 3339 parsers refuse (#99). They now always have them.
 - One busy webhook endpoint fell behind under load (#98): a finished attempt didn't wake the

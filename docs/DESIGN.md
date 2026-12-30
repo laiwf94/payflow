@@ -2911,7 +2911,12 @@ lets endpoints drop the pod before `SIGTERM`; Spring's graceful shutdown phase (
 saga worker's 5 s grace inside it, see "Stopping cleanly") then fits inside the 45 s
 `terminationGracePeriodSeconds`. Pods run as uid 65532, the distroless image's `nonroot`, with
 a read-only root filesystem and an `emptyDir` for Tomcat's `/tmp`, no service account token, no
-privilege escalation, every capability dropped and the runtime's default seccomp profile. Memory
+privilege escalation, every capability dropped and the runtime's default seccomp profile. Service
+links are off (`enableServiceLinks: false`): otherwise Kubernetes puts Docker-link variables for
+every Service in the namespace into each pod, and the Service `payflow` on port 80 makes
+`PAYFLOW_PORT=tcp://10.96.x.y:80`, which the service reads as its own port and refuses to start
+on. The kind smoke test found that; `KubernetesManifestsTest` now works out each Service's link
+variables and requires the setting on every pod while any of them is one the service reads. Memory
 requests equal limits; the image's `MaxRAMPercentage=75` sizes the heap from the limit. Under
 those constraints (Docker with `--read-only`, `--user 65532`, `--cap-drop ALL` and a 768 MiB
 limit, the ConfigMap's variables, 29 Dec 2026) the Job's run took 2.3 s in 256 MiB, the service

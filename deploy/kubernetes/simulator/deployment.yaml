@@ -23,6 +23,9 @@ spec:
         app.kubernetes.io/part-of: payflow
     spec:
       automountServiceAccountToken: false
+      # No PAYFLOW_PORT=tcp://... and the like for each Service in the namespace: the Service
+      # "payflow" would otherwise set PAYFLOW_PORT, which the service reads as its own port.
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

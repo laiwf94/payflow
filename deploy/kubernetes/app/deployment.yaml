@@ -30,6 +30,9 @@ spec:
         app.kubernetes.io/part-of: payflow
     spec:
       automountServiceAccountToken: false
+      # No PAYFLOW_PORT=tcp://... and the like for each Service in the namespace: the Service
+      # "payflow" would otherwise set PAYFLOW_PORT, which the service reads as its own port.
+      enableServiceLinks: false
       # preStop (5 s for endpoints to drop the pod) plus Spring's graceful shutdown, which lets
       # requests in progress finish and the saga worker hand its leases back (at most 30 s, and
       # payflow.saga.shutdown-grace is 5 s of that), with time to spare before SIGKILL.
