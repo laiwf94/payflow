@@ -25,6 +25,13 @@ notes on GitHub link here.
 
 ### Added
 
+- A CI job `kind` (#33) deploys `deploy/kubernetes` to a kind cluster (kind v0.33.0, node image
+  for Kubernetes 1.37.0 pinned by digest) with the commit's image, in README's order: the
+  migrate Job to completion, then the fake providers and two replicas behind the
+  PodDisruptionBudget. `deploy/kind/smoke.sh` then sends an order through the Service, checks it
+  against the fake providers' ledger and the timeline read back from Kafka, refunds it, reads the
+  metrics and the operator API, and runs the migrate Job again, which must apply nothing. The
+  checks (`deploy/kind/checks.sh`) also run against the compose stack.
 - Kubernetes manifests in `deploy/kubernetes` (#33): kustomize bases for a migration Job, the
   service (Deployment with startup, liveness and readiness probes, requests and limits, a
   hardened pod, a Service and a PodDisruptionBudget, sharing one ConfigMap) and the fake

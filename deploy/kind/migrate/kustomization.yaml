@@ -1,0 +1,10 @@
+# deploy/kubernetes/migrate as the smoke test applies it: unchanged but for the image, which is the
+# one CI built from this commit and loaded into the kind node (smoke.sh sets the tag).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../kubernetes/migrate
+images:
+  - name: ghcr.io/laiwf94/payflow
+    newName: payflow
+    newTag: smoke

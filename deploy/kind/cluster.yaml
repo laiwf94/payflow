@@ -1,0 +1,7 @@
+# The cluster the CI job "kind" deploys deploy/kubernetes to: one node, which kind lets run
+# workloads. The node image (and with it the Kubernetes version) is pinned by digest in smoke.sh.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: payflow-smoke
+nodes:
+  - role: control-plane

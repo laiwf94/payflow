@@ -2923,6 +2923,25 @@ image is set once, in the `image/` component, and `KubernetesManifestsTest` keep
 build's version. The fake providers in `simulator/` are one pod, since their ledgers are in
 memory.
 
+CI's `kind` job deploys those manifests on every push, so a manifest that renders and validates
+but doesn't run (a probe on the wrong path, a variable the pod can't resolve, a Secret key
+nobody creates, a rollout that can't fit) fails there. It installs kind v0.33.0 and kubectl
+1.37.0 by checksum and creates a one-node cluster on kind's node image for 1.37.0, pinned by
+digest, loads the image built from the commit, and follows README's steps through overlays in
+`deploy/kind` that change only the image. Postgres and Redpanda run in the cluster from
+`deploy/kind/dependencies.yaml` under the names the ConfigMap already uses, so the ConfigMap is
+deployed unchanged; the Secret gets keys made for the run. `smoke.sh` waits for the migrate Job
+to complete (and checks it logged migrations applied), both replicas to be ready and the
+PodDisruptionBudget to allow one disruption, then runs `checks.sh` through port-forwards: one
+order through the Service, a retry under its key, completion with one authorization and one
+capture on the fake provider's ledger, the five events once each in the timeline read back from
+Kafka, the listing by `merchant_reference`, a full refund on the ledger and the timeline, the
+metrics, and the operator API with no stuck order. A second run of the migrate Job must apply 0
+migrations. On failure it prints the cluster's objects, recent events and every pod's log.
+`KindSmokeTest` keeps `deploy/kind` honest: the overlays change nothing but the image, the
+dependencies answer where the ConfigMap points, the Secret has exactly the keys the manifests
+and the service read, and the node image matches the kind and kubectl versions CI installs.
+
 ## Measuring
 
 A benchmark number is only useful next to the number it is compared with, so `bench/run.sh` is
