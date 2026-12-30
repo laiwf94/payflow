@@ -39,6 +39,10 @@ jobs:
       # a published type and version may only gain fields (scripts/event_contract.py says why).
       - name: Event contract
         run: python3 scripts/event_contract.py
+      # A migration may only expand the schema while the previous release runs on it; one that
+      # drops, renames or narrows something needs a contract marker (scripts/migration_lint.py).
+      - name: Migration lint
+        run: python3 scripts/migration_lint.py
       # The benchmark's summary and comparison tools, on the standard library like the SBOM tool.
       - name: Benchmark tools
         run: python3 -m unittest discover -s bench
@@ -136,6 +140,26 @@ jobs:
         run: docker build -t payflow:smoke .
       - name: Deploy and smoke-test
         run: deploy/kind/smoke.sh
+
+  # The previous release, started on this commit's migrations as in a rolling deploy, must still
+  # serve: deploy/upgrade/previous-release.sh migrates with this commit's image, starts the newest
+  # release's published image (the parent commit, built from source, until there is a release
+  # tag) and runs deploy/kind/checks.sh against it. PreviousReleaseTest in check holds it to
+  # release.yml and to the service's settings.
+  previous-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The parent commit and the release tags.
+          fetch-depth: 0
+      - name: Lint the script
+        run: shellcheck deploy/upgrade/previous-release.sh
+      - name: Build this commit's image
+        run: docker build -t payflow:current .
+      - name: Previous release on the current migrations
+        run: deploy/upgrade/previous-release.sh
 
   audit:
     runs-on: ubuntu-latest

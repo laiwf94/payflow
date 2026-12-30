@@ -1,0 +1,8 @@
+# Laid over docker-compose.yml by previous-release.sh: the service only checks the schema, which
+# this commit's `payflow migrate` has already brought up to date, as in a rolling deploy. A
+# release older than PAYFLOW_MIGRATE_ON_START migrates on start instead; Flyway then finds
+# nothing it knows of to apply and ignores the newer migrations, which the script checks.
+services:
+  app:
+    environment:
+      PAYFLOW_MIGRATE_ON_START: "false"

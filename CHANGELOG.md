@@ -25,6 +25,13 @@ notes on GitHub link here.
 
 ### Added
 
+- Two CI checks for upgrades (#33). `scripts/migration_lint.py` fails on a migration that would
+  break the release still running beside it during a deploy (a dropped or renamed table or
+  column, a type change, a new `NOT NULL` without a default, `TRUNCATE`, `DELETE FROM`) unless a
+  `-- contract: <why>` comment right above the statement explains it. The `previous-release` job
+  (`deploy/upgrade/previous-release.sh`) migrates with the commit's image, starts the newest
+  release's image on that schema (the parent commit until a release is tagged) and runs the smoke
+  checks against it.
 - A CI job `kind` (#33) deploys `deploy/kubernetes` to a kind cluster (kind v0.33.0, node image
   for Kubernetes 1.37.0 pinned by digest) with the commit's image, in README's order: the
   migrate Job to completion, then the fake providers and two replicas behind the

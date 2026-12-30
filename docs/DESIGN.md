@@ -127,6 +127,36 @@ goes through. `RefundingMigrationTest` runs exactly that on a database of its ow
 step finished keep `previous_state = REFUNDING`, so the pair `(REFUNDING, REFUNDED)` stays legal
 for them, and V15 validates.
 
+Two CI checks hold later migrations to this. `scripts/migration_lint.py` reads every migration
+and fails on a statement that takes away something the previous release may still use: dropping a
+table, view, sequence, type or schema, dropping or renaming a column or table, changing a column's
+type, `SET NOT NULL`, adding a `NOT NULL` column with no default, `TRUNCATE` and `DELETE FROM`.
+Statements in a `DO` block run at migration time and count; the body of `CREATE FUNCTION` and SQL
+built at run time with `EXECUTE` don't. It splits statements itself, minding comments, quoted
+strings and identifiers and dollar quotes, because a regular expression over the file would trip
+on a `DROP` inside a comment or a function. Dropping a constraint, index, trigger or function is
+allowed: it only relaxes a rule or rebuilds one. Tightening a CHECK, as V14 does, is beyond a
+lint; that one is the next check's job. A contract migration passes with a comment right above the
+statement, `-- contract: <why no running release needs it>`; a marker above a statement that
+removes nothing fails too. The shipped migrations can't take a marker, because a comment changes
+Flyway's checksum and every existing database would refuse to start, so the one that trips the
+lint, V39 (it renames the outbox and creates the partitioned one under the same name), is listed
+with its SHA-256 and the reason, and the list takes no version past V58.
+
+The lint can't know what the previous release's queries need, so CI's `previous-release` job runs
+it: `deploy/upgrade/previous-release.sh` applies every migration with this commit's
+`payflow migrate`, starts the previous release on that schema with
+`PAYFLOW_MIGRATE_ON_START=false`, requires that it applied nothing, and runs
+`deploy/kind/checks.sh` against it: an order through the saga and a refund, against the fake
+providers' ledger and the timeline from Kafka. The previous release is the newest `vX.Y.Z` tag
+before the commit, as the image release.yml published. There is no tag yet (0.1.0 was never
+tagged), so until there is it is the parent commit built from source, which is what main ran
+before; either way it is what instances are still running while a deploy migrates. A release
+from before `PAYFLOW_MIGRATE_ON_START` migrates on start instead and finds only migrations it
+doesn't know, which Flyway ignores. Run on a schema from a migration renaming
+`orders.merchant_reference`, the previous release still answers `/readyz` and fails the first
+order.
+
 ### Payments, one row per tender
 
 An order is paid by one or more tenders: a gift card and a card, say. Each has a row in
