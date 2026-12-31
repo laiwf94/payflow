@@ -27,6 +27,7 @@ An order row is both the business record and the saga's durable state:
 | `captured_minor`, `refunded_minor` | What the payment provider reports, after each money step. |
 | `attempt`, `step_started_at`, `next_attempt_at` | Retry bookkeeping for the current step; `next_attempt_at` is null exactly when the order is terminal. |
 | `lease_token`, `lease_until` | Which worker holds the order, and until when. |
+| `step_version` | The version of the saga's steps that last drove the order; a worker claims only orders at or below its own (see [Mixed versions](#mixed-versions)). |
 | `capture_mode`, `capture_requested`, `authorization_expires_at` | Who captures (`automatic`, or `manual` on the merchant's request), whether a manual order's capture was asked for, and when the authorization's hold on the card lapses (see [Capturing later](#capturing-later)). |
 | `cancel_requested`, `cancel_reason` | A cancel was asked for, and why: `requested` by the merchant, `reservation_expired` or `payment_expired` by a hold running out (see [Holds that run out](#holds-that-run-out)). |
 | `failure_code`, `failure_message`, `correlation_id`, `traceparent`, `version` | Outcomes, tracing (see [Following an order's trace](#following-an-orders-trace)) and an update counter. |
@@ -156,6 +157,43 @@ from before `PAYFLOW_MIGRATE_ON_START` migrates on start instead and finds only 
 doesn't know, which Flyway ignores. Run on a schema from a migration renaming
 `orders.merchant_reference`, the previous release still answers `/readyz` and fails the first
 order.
+
+### Mixed versions
+
+During a rolling deploy the previous release and the new one run side by side on one schema, both
+claiming orders, and an order can take one step on each. That is safe as long as every state
+means the same thing to both. A change that breaks this, such as a state that now means
+something else, a field a step now depends on that the older release would not keep, or a step
+that resumes differently, raises `SagaStep.VERSION`. Each order carries the version that last
+drove it in `orders.step_version` (V59): the claim takes only orders at or below the worker's own
+version, and every fenced write stamps the worker's version, never lowering it. Once a newer
+release has touched an order, an older one still running beside it leaves that order alone, and
+the newer release's workers finish it. Additive changes that an older release can live with keep
+the version. The cost is on rollback: rolling back past a raise leaves the orders the newer
+release stamped unclaimed, and the operator API shows them as stuck, until the newer release
+runs again. Version 1 is the steps as they were when the column arrived. Every existing order is
+version 1, and so is every order that a release from before the column inserts, through the
+column default. Releases from before the column don't filter on it, which is safe because
+version 1 is all they know.
+
+`MixedVersionUpgradeTest` runs a rolling upgrade on a database of its own, with the previous
+release's jar and this build's as child processes and orders arriving at about 40 a second the
+whole time. The Gradle task `previousBootJar` builds the previous release from source in a git
+worktree, once per commit. Like the `previous-release` job, it uses the newest `vX.Y.Z` tag, or
+the parent commit while there is none. The steps are a deploy's:
+
+1. The previous release migrates the empty database and serves alone.
+2. This build's `payflow migrate` applies the new migrations under it.
+3. This build starts beside it with `PAYFLOW_MIGRATE_ON_START=false`, and the test waits until
+   both have taken orders and run steps.
+4. The previous release gets SIGTERM while requests and steps are in flight. A request that fails
+   on it is retried on the other instance with the same idempotency key.
+
+At the end every order must be `COMPLETED` and unleased, at this build's step version, and
+authorized and captured exactly once for its amount on the fake provider's ledger. Each must also
+have shipped once and have its five events once each in the timeline, and no retry may have made
+a second order. `OrderRepositoryTest` holds the claim to the fence: an order stamped with a newer
+version is never offered, even with every lease expired.
 
 ### Payments, one row per tender
 

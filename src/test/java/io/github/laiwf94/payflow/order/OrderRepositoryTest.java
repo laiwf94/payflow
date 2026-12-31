@@ -3,6 +3,7 @@ package io.github.laiwf94.payflow.order;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.laiwf94.payflow.saga.SagaStep;
 import io.github.laiwf94.payflow.support.Db;
 import java.time.Duration;
 import java.time.Instant;
@@ -193,6 +194,81 @@ class OrderRepositoryTest {
         .as("later order is due, first lease still held")
         .extracting(c -> c.order().id())
         .containsExactly(later.id());
+  }
+
+  /**
+   * The step version fence for a rolling upgrade: an order a newer release has driven is left to
+   * that release, an order an older release inserted (column default) is taken and stamped with
+   * this build's version, and a write never lowers a newer stamp.
+   */
+  @Test
+  void claimsOnlyOrdersAtOrBelowThisBuildsStepVersionAndStampsItsOwn() {
+    Order mine = Orders.pending("acme", now);
+    Order newer = Orders.pending("acme", now.minusSeconds(5));
+    Order older = Orders.pending("globex", now);
+    repo.insert(mine);
+    repo.insert(newer);
+    repo.insert(older);
+    assertThat(stepVersion(mine.id())).isEqualTo(SagaStep.VERSION);
+    setStepVersion(newer.id(), SagaStep.VERSION + 1);
+    // What a release from before the column leaves: the default.
+    jdbc.sql("UPDATE orders SET step_version = DEFAULT WHERE id = :id")
+        .param("id", older.id())
+        .update();
+
+    List<Claim> claimed = repo.claimDue(now.plusSeconds(1), LEASE, 10, 1_000, Map.of());
+    assertThat(claimed)
+        .extracting(c -> c.order().id())
+        .containsExactlyInAnyOrder(mine.id(), older.id());
+    for (Claim c : claimed) {
+      StateChange change =
+          StateChange.to(OrderState.INVENTORY_RESERVED)
+              .stepStartedAt(now)
+              .nextAttemptAt(now)
+              .reservationId("r")
+              .build();
+      assertThat(repo.update(c.order().id(), c.leaseToken(), OrderState.PENDING, change, now))
+          .isPresent();
+      assertThat(stepVersion(c.order().id())).isEqualTo(SagaStep.VERSION);
+    }
+
+    assertThat(repo.claimDue(now.plus(LEASE).plusSeconds(2), LEASE, 10))
+        .as("the others are due again, the newer one still never offered")
+        .extracting(c -> c.order().id())
+        .containsExactlyInAnyOrder(mine.id(), older.id());
+
+    // A worker can't hold a newer order through a claim, but a write still keeps the higher stamp.
+    UUID token = UUID.randomUUID();
+    jdbc.sql("UPDATE orders SET lease_token = :t, lease_until = :until WHERE id = :id")
+        .param("t", token)
+        .param("until", OrderRepository.ts(now.plus(LEASE)))
+        .param("id", newer.id())
+        .update();
+    StateChange change =
+        StateChange.to(OrderState.INVENTORY_RESERVED)
+            .stepStartedAt(now)
+            .nextAttemptAt(now)
+            .reservationId("r")
+            .build();
+    assertThat(repo.update(newer.id(), token, OrderState.PENDING, change, now)).isPresent();
+    assertThat(stepVersion(newer.id())).isEqualTo(SagaStep.VERSION + 1);
+
+    assertThatThrownBy(() -> setStepVersion(mine.id(), 0))
+        .hasMessageContaining("orders_step_version");
+  }
+
+  private int stepVersion(UUID id) {
+    return jdbc.sql("SELECT step_version FROM orders WHERE id = :id")
+        .param("id", id)
+        .query(Integer.class)
+        .single();
+  }
+
+  private void setStepVersion(UUID id, int version) {
+    jdbc.sql("UPDATE orders SET step_version = :v WHERE id = :id")
+        .param("v", version)
+        .param("id", id)
+        .update();
   }
 
   @Test
@@ -462,6 +538,7 @@ class OrderRepositoryTest {
                       .param("offer", 128)
                       .param("merchants", new String[] {"acme"})
                       .param("counts", new Integer[] {3})
+                      .param("stepVersion", SagaStep.VERSION)
                       .query(String.class)
                       .list());
             });

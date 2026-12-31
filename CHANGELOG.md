@@ -25,6 +25,15 @@ notes on GitHub link here.
 
 ### Added
 
+- A rolling-upgrade test and a saga step version (#33). Each order records the version of the saga
+  steps that last drove it (`orders.step_version`, V59 and V60). A worker claims only orders at or
+  below its own version, so a future release that changes what a step means can keep the release
+  still running beside it off the orders it has touched. `MixedVersionUpgradeTest` runs the
+  previous release's jar and this build's side by side on one database under load: the new
+  migrations are applied under the old one, then the old one gets SIGTERM mid-load. Every order
+  must complete with one authorization, one capture, one shipment and its five events once each.
+  `./gradlew check` now builds the previous release from git (Gradle task `previousBootJar`), so
+  it needs the full history.
 - Two CI checks for upgrades (#33). `scripts/migration_lint.py` fails on a migration that would
   break the release still running beside it during a deploy (a dropped or renamed table or
   column, a type change, a new `NOT NULL` without a default, `TRUNCATE`, `DELETE FROM`) unless a

@@ -88,6 +88,55 @@ tasks.bootJar {
     archiveFileName = "payflow.jar"
 }
 
+// MixedVersionUpgradeTest runs the previous release's jar beside this build's. The previous release
+// is the newest vX.Y.Z tag before this commit, or the parent commit while there is none: the same
+// choice deploy/upgrade/previous-release.sh makes. It is built from source in a git worktree,
+// once per commit (build/previous/commit names the one in build/previous/payflow.jar), so the
+// check needs the full history, as CI's checkout has.
+val previousBootJar = tasks.register("previousBootJar") {
+    description = "Builds the previous release's jar for the mixed-version test."
+    val root = layout.projectDirectory.asFile
+    val dir = layout.buildDirectory.dir("previous").get().asFile
+    outputs.dir(dir)
+    outputs.upToDateWhen { false }
+    doLast {
+        fun run(vararg cmd: String, cwd: File = root): String {
+            val p = ProcessBuilder(*cmd).directory(cwd).redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().readText()
+            if (p.waitFor() != 0) {
+                throw GradleException("${cmd.joinToString(" ")} failed:\n$out")
+            }
+            return out.trim()
+        }
+        val parent = run("git", "rev-parse", "--verify", "HEAD^")
+        val tag = run("git", "tag", "--merged", parent, "--list", "v*", "--sort=-v:refname")
+            .lines().firstOrNull { it.matches(Regex("v\\d+\\.\\d+\\.\\d+")) }
+        val commit = run("git", "rev-parse", "${tag ?: parent}^{commit}")
+        val marker = File(dir, "commit")
+        val jar = File(dir, "payflow.jar")
+        if (jar.isFile && marker.isFile && marker.readText().trim() == commit) {
+            logger.lifecycle("previous release: ${tag ?: "parent commit"} $commit, already built")
+            return@doLast
+        }
+        logger.lifecycle("previous release: ${tag ?: "parent commit"} $commit, building it")
+        dir.mkdirs()
+        marker.delete()
+        val src = File(dir, "src")
+        if (src.exists()) {
+            run("git", "worktree", "remove", "--force", src.absolutePath)
+        }
+        run("git", "worktree", "prune")
+        run("git", "worktree", "add", "--detach", src.absolutePath, commit)
+        try {
+            run(File(src, "gradlew").absolutePath, "--no-daemon", "-q", "bootJar", cwd = src)
+            File(src, "build/libs/payflow.jar").copyTo(jar, overwrite = true)
+        } finally {
+            run("git", "worktree", "remove", "--force", src.absolutePath)
+        }
+        marker.writeText(commit + "\n")
+    }
+}
+
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
     options.compilerArgs.addAll(listOf("-parameters", "-Xlint:all,-processing", "-Werror"))
@@ -102,6 +151,13 @@ tasks.test {
     // ProcessCrashRecoveryTest runs the real jar in a child JVM and kills it.
     dependsOn(tasks.bootJar)
     systemProperty("payflow.bootJar", tasks.bootJar.get().archiveFile.get().asFile.absolutePath)
+    // MixedVersionUpgradeTest runs the previous release's jar beside this one. A run filtered to
+    // other tests (the nightly chaos run, on a shallow checkout) doesn't build it.
+    val selected = gradle.startParameter.taskRequests.flatMap { it.args }
+    if ("--tests" !in selected || selected.any { "MixedVersion" in it }) {
+        dependsOn(previousBootJar)
+    }
+    systemProperty("payflow.previousJar", layout.buildDirectory.file("previous/payflow.jar").get().asFile.absolutePath)
     // What build-info, /livez and the startup log must report.
     systemProperty("payflow.version", version.toString())
     // The nightly workflow runs the chaos property for longer: -PchaosTries=10000.

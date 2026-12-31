@@ -1,6 +1,7 @@
 package io.github.laiwf94.payflow.order;
 
 import io.github.laiwf94.payflow.money.Money;
+import io.github.laiwf94.payflow.saga.SagaStep;
 import io.github.laiwf94.payflow.security.FieldCipher;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -136,11 +137,11 @@ public class OrderRepository {
                 INSERT INTO orders (id, merchant_id, merchant_reference, state, amount_minor,
                     currency, items, shipping_address, shipping_address_sealed, payment_method,
                     capture_mode, step_started_at, next_attempt_at, correlation_id, traceparent,
-                    created_at, updated_at)
+                    step_version, created_at, updated_at)
                 SELECT :id, :merchant, :reference, :state, :amount, :currency,
                     CAST(:items AS jsonb), CAST(:address AS jsonb), :sealed, :method,
                     :captureMode, :stepStartedAt, :nextAttemptAt, :correlationId, :traceparent,
-                    :createdAt, :updatedAt
+                    :stepVersion, :createdAt, :updatedAt
                 WHERE CAST(:reference AS text) IS NULL OR NOT EXISTS (
                     SELECT 1 FROM orders_archive
                     WHERE merchant_id = :merchant AND merchant_reference = :reference)
@@ -168,6 +169,7 @@ public class OrderRepository {
             .param("nextAttemptAt", ts(o.nextAttemptAt()))
             .param("correlationId", o.correlationId())
             .param("traceparent", o.traceparent())
+            .param("stepVersion", SagaStep.VERSION)
             .param("createdAt", ts(o.createdAt()))
             .param("updatedAt", ts(o.updatedAt()))
             .update()
@@ -377,6 +379,7 @@ public class OrderRepository {
                 AND o.next_attempt_at IS NOT NULL
                 AND o.next_attempt_at <= :now
                 AND (o.lease_until IS NULL OR o.lease_until < :now)
+                AND o.step_version <= :stepVersion
               ORDER BY o.next_attempt_at
               LIMIT GREATEST(LEAST(:cap - COALESCE(r.n, 0), :offer), 0)
           ) c
@@ -392,6 +395,7 @@ public class OrderRepository {
           WHERE o.id = ANY ((SELECT ids FROM picked)::uuid[])
             AND o.next_attempt_at <= :now
             AND (o.lease_until IS NULL OR o.lease_until < :now)
+            AND o.step_version <= :stepVersion
           ORDER BY array_position((SELECT ids FROM picked)::uuid[], o.id)
           LIMIT :limit
           FOR UPDATE SKIP LOCKED
@@ -412,11 +416,13 @@ public class OrderRepository {
   }
 
   /**
-   * Leases up to {@code limit} due orders, sharing them between merchants. {@code running} is how
-   * many orders of each merchant the caller already has in flight; no merchant is given more than
-   * {@code merchantCap} less that, and the batch goes first to the merchants with the fewest in
-   * flight, so a merchant with a backlog of thousands takes turns with one that has a single order
-   * waiting. Within a merchant, the oldest due order goes first.
+   * Leases up to {@code limit} due orders of {@link SagaStep#VERSION} or older, sharing them
+   * between merchants. An order a newer release has driven is never offered: that release's workers
+   * finish it (see {@code V59__orders_step_version.sql}). {@code running} is how many orders of
+   * each merchant the caller already has in flight; no merchant is given more than {@code
+   * merchantCap} less that, and the batch goes first to the merchants with the fewest in flight, so
+   * a merchant with a backlog of thousands takes turns with one that has a single order waiting.
+   * Within a merchant, the oldest due order goes first.
    *
    * <p>The query walks the distinct merchants with live orders one index probe at a time (a loose
    * index scan over {@code orders_merchant_due}), then reads each merchant's oldest due orders from
@@ -446,6 +452,7 @@ public class OrderRepository {
         .param("offer", Math.multiplyExact(limit, 2))
         .param("merchants", merchants)
         .param("counts", counts)
+        .param("stepVersion", SagaStep.VERSION)
         .query(
             (rs, n) ->
                 new Claim(
@@ -507,6 +514,7 @@ public class OrderRepository {
                 reauthorized_at = COALESCE(CAST(:reauthorizedAt AS timestamptz), reauthorized_at),
                 failure_code = COALESCE(CAST(:failureCode AS text), failure_code),
                 failure_message = COALESCE(CAST(:failureMessage AS text), failure_message),
+                step_version = GREATEST(step_version, :stepVersion),
                 version = version + 1,
                 updated_at = :now
             WHERE id = :id AND lease_token = :token AND state = :expected
@@ -533,6 +541,7 @@ public class OrderRepository {
         .param("id", id)
         .param("token", leaseToken)
         .param("expected", expected.name())
+        .param("stepVersion", SagaStep.VERSION)
         .query((rs, n) -> map(rs))
         .optional();
   }

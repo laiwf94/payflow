@@ -12,6 +12,21 @@ import java.util.List;
  */
 public interface SagaStep {
 
+  /**
+   * The version of the steps' meaning that this build implements, stored on each order this build's
+   * worker writes ({@code orders.step_version}). A worker claims only orders at or below its own
+   * version, so during a rolling upgrade an older release never resumes an order that a newer one
+   * has already driven under different rules.
+   *
+   * <p>Raise it, and only then, when a change makes an older release unsafe on an order the new one
+   * has touched: a state that now means something else, a field a step now relies on that the older
+   * release would not keep, or a step that resumes differently. Additive changes an older release
+   * can live with keep the version. Orders a newer release has stamped stay put while only older
+   * releases run, so rolling back past a raise leaves them for the operator API to show as stuck
+   * until the newer release is back. See "Mixed versions" in docs/DESIGN.md.
+   */
+  int VERSION = 1;
+
   /** The state this step moves an order out of. */
   OrderState handles();
 
