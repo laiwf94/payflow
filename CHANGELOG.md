@@ -25,6 +25,12 @@ notes on GitHub link here.
 
 ### Added
 
+- Fuzz properties for everything a caller sends (#33). Over real HTTP: request bodies on every
+  POST route that takes one, the six headers the API reads, listing query strings and path ids,
+  each mutated from a valid request. Every answer must be below 500 and a documented error, and a
+  repeated POST with its key must get the same answer. On their own: the `traceparent` parser,
+  the listing cursor codec, and the `Idempotency-Key` check with the body hash. They found #100,
+  #101 and #102.
 - A rolling-upgrade test and a saga step version (#33). Each order records the version of the saga
   steps that last drove it (`orders.step_version`, V59 and V60). A worker claims only orders at or
   below its own version, so a future release that changes what a step means can keep the release

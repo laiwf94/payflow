@@ -2848,6 +2848,17 @@ string. The total is computed on the server. Free text may contain markup, which
 is stored and returned as data inside JSON and never rendered; control characters are refused.
 Bodies are capped before they are buffered, including chunked ones.
 
+Four jqwik fuzz properties hold the parsers a caller reaches to these rules.
+`RequestFuzzProperties` sends mutated bodies, headers, query strings and path ids over real HTTP
+and requires a documented answer every time: below 500, an `ApiError` code at its status with the
+request id, and the same answer to the same POST sent again with its key. `TraceContextFuzzProperties`,
+`ListCursorsFuzzProperties` and `IdempotencyKeyFuzzProperties` do the same for the `traceparent`
+parser, the cursor codec, and the `Idempotency-Key` header with the body hash. They found a cursor
+accepted in four spellings (#100), a `500` for a query parameter without a name (#101) and a `500`
+for a null among a replay's states (#102). Requests that the HTTP connector refuses before the
+application sees them, such as encoded control characters or slashes in a path, get Tomcat's own
+400 page. These fuzz properties leave them out.
+
 Listing cursors are signed with HMAC-SHA256 under `PAYFLOW_CURSOR_SECRETS` and checked in
 constant time against every configured secret without stopping at a match. They carry only a
 timestamp and an order id, so a leaked cursor reveals no more than the merchant could already
