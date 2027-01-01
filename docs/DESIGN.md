@@ -88,7 +88,9 @@ The cursor is opaque: a version byte, the last order's `created_at` in microseco
 then the first 128 bits of an HMAC-SHA256 over the merchant, the canonical form of the filters and
 those bytes, 55 base64url characters in all. Signing it means a client can't fabricate a position,
 reuse another merchant's cursor or change the filters halfway and quietly get pages of a
-different listing; each is `400 invalid_cursor`. Merchant scoping doesn't depend on the
+different listing; each is `400 invalid_cursor`. So is any other spelling of a cursor: the last of
+the 55 characters has two bits the 41 bytes don't use, and a cursor is accepted only with them
+zero, as the server wrote it (#100). Merchant scoping doesn't depend on the
 signature, since the query always includes the merchant, but the signature keeps the format ours
 to change. `limit` (1-100, default 20) isn't signed and may change between pages.
 `PAYFLOW_CURSOR_SECRETS` holds the secrets, comma-separated: the first signs and all verify, so a

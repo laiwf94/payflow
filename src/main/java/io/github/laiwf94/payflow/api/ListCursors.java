@@ -48,6 +48,7 @@ final class ListCursors {
   private static final int CURSOR_CHARS = 55;
   private static final String ALGORITHM = "HmacSHA256";
   private static final Pattern COMMA = Pattern.compile(",");
+  private static final Base64.Encoder ENCODER = Base64.getUrlEncoder().withoutPadding();
 
   /**
    * Which listing a cursor belongs to. Each signs under its own context, so a cursor from one
@@ -147,7 +148,7 @@ final class ListCursors {
     byte[] out = Arrays.copyOf(body, BODY_BYTES + TAG_BYTES);
     System.arraycopy(
         tag(keys.getFirst(), listing, merchant, scope, body), 0, out, BODY_BYTES, TAG_BYTES);
-    return Base64.getUrlEncoder().withoutPadding().encodeToString(out);
+    return ENCODER.encodeToString(out);
   }
 
   /**
@@ -163,6 +164,11 @@ final class ListCursors {
     try {
       raw = Base64.getUrlDecoder().decode(cursor);
     } catch (IllegalArgumentException e) {
+      throw new InvalidCursor();
+    }
+    // 55 characters hold 330 bits for 328, and the decoder ignores the last character's two spare
+    // bits, so each cursor has four spellings. Only the one this server wrote is accepted.
+    if (!ENCODER.encodeToString(raw).equals(cursor)) {
       throw new InvalidCursor();
     }
     byte[] body = Arrays.copyOf(raw, BODY_BYTES);

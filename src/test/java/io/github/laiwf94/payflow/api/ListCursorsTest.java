@@ -47,6 +47,30 @@ class ListCursorsTest {
     }
   }
 
+  /**
+   * The last of the 55 characters carries two bits the 41 bytes don't use. The decoder ignores
+   * them, so without a check the three other spellings of a cursor would name the same position.
+   */
+  @Test
+  void onlyTheSpellingTheServerWroteIsAccepted() {
+    String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    for (int i = 0; i < 20; i++) {
+      OrderPosition p = new OrderPosition(AT.createdAt(), UUID.randomUUID());
+      String cursor = cursors.encode("acme", EUR, p);
+      int last = alphabet.indexOf(cursor.charAt(54));
+      assertThat(last % 4).as("the spare bits are written as zero").isZero();
+      for (int spare = 1; spare < 4; spare++) {
+        String other = cursor.substring(0, 54) + alphabet.charAt(last + spare);
+        assertThat(Base64.getUrlDecoder().decode(other))
+            .as("the decoder alone can't tell them apart")
+            .isEqualTo(Base64.getUrlDecoder().decode(cursor));
+        assertThatThrownBy(() -> cursors.decode("acme", EUR, other))
+            .isInstanceOf(ListCursors.InvalidCursor.class);
+      }
+      assertThat(cursors.decode("acme", EUR, cursor)).isEqualTo(p);
+    }
+  }
+
   @Test
   void aCursorOnlyContinuesTheListingItCameFrom() {
     String cursor = cursors.encode("acme", EUR, AT);

@@ -503,6 +503,9 @@ notes on GitHub link here.
 
 ### Fixed
 
+- A listing cursor was accepted in four spellings (#100): the decoder ignored the two unused bits
+  of its last character. Only the spelling the server wrote is accepted now; the others are
+  `400 invalid_cursor`. The signature and position were never affected.
 - The Kubernetes pods turn service links off (#33). Kubernetes set `PAYFLOW_PORT=tcp://...:80`
   from the Service `payflow` in every pod of the namespace, and the service refused to start on
   that value; the kind smoke test found it.
