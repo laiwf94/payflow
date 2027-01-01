@@ -503,6 +503,8 @@ notes on GitHub link here.
 
 ### Fixed
 
+- A webhook replay whose `state` list held a null was a `500` (#102). It is now
+  `400 invalid_argument`, as the other list fields already were.
 - A listing query with a parameter that has no name, such as `?=EUR`, was a `500` (#101): the
   container refuses to split it into parameters, and nothing mapped its exception. It is now
   `400 invalid_argument` on both listings.

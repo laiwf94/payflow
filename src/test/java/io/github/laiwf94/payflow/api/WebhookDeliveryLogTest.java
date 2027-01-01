@@ -516,6 +516,9 @@ class WebhookDeliveryLogTest {
             "{\"event_id\":\"" + UUID.randomUUID() + "\",\"created_gte\":\"" + now + "\"}",
             "{\"created_gte\":\"" + now + "\",\"state\":[\"PENDING\"]}",
             "{\"created_gte\":\"" + now + "\",\"state\":[\"DONE\"]}",
+            // A null among the states was a 500 (#102).
+            "{\"created_gte\":\"" + now + "\",\"state\":[\"FAILED\",null]}",
+            "{\"created_gte\":\"" + now + "\",\"state\":[null]}",
             "{\"created_gte\":\"yesterday\"}",
             "{\"created_gte\":\"" + now + "\",\"created_lt\":\"" + now + "\"}",
             "{\"event_id\":\"nope\"}",

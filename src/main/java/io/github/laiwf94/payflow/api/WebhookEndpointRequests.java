@@ -61,6 +61,9 @@ final class WebhookEndpointRequests {
         throw new IllegalArgumentException(
             "give event_id, or created_gte and optionally created_lt, to say what to replay");
       }
+      if (state != null && state.contains(null)) {
+        throw new IllegalArgumentException("state: list delivery states; null is not one");
+      }
       if (state != null && state.contains(DeliveryState.PENDING)) {
         throw new IllegalArgumentException(
             "state: PENDING deliveries are sent anyway; replay SUCCEEDED or FAILED ones");
