@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.Comparator;
 import java.util.Map;
 import java.util.regex.Pattern;
+import org.apache.tomcat.util.http.InvalidParameterException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -67,6 +68,20 @@ class ApiExceptionHandler {
   @ExceptionHandler({InvalidMoneyException.class, IllegalArgumentException.class})
   ResponseEntity<Map<String, Object>> badValue(RuntimeException e, HttpServletRequest req) {
     return error(ApiError.INVALID_ARGUMENT, e.getMessage(), req);
+  }
+
+  /**
+   * The container couldn't split the query string into parameters, for instance because one has no
+   * name ({@code ?=x}). It says so when a listing first reads its parameters. Its message quotes
+   * the query, so it isn't passed on.
+   */
+  @ExceptionHandler(InvalidParameterException.class)
+  ResponseEntity<Map<String, Object>> malformedQuery(
+      InvalidParameterException e, HttpServletRequest req) {
+    return error(
+        ApiError.INVALID_ARGUMENT,
+        "query string is malformed: every parameter needs a name, as in name=value",
+        req);
   }
 
   @ExceptionHandler(ListCursors.InvalidCursor.class)

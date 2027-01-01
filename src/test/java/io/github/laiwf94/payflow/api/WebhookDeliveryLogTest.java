@@ -317,7 +317,9 @@ class WebhookDeliveryLogTest {
             "?created_gte=yesterday",
             "?created_gte=2026-11-02T09:30:00",
             "?created_gte=2026-11-02T10:00:00Z&created_lt=2026-11-02T09:00:00Z",
-            "?limit=1&limit=2")) {
+            "?limit=1&limit=2",
+            "?=FAILED",
+            "?limit=1&=")) {
       Api.Response r = api.get(path + bad);
       assertThat(r.status()).as(bad).isEqualTo(400);
       assertThat(r.errorCode()).as(bad).isEqualTo("invalid_argument");

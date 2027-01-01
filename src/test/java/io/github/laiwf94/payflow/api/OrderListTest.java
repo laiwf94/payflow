@@ -234,7 +234,10 @@ class OrderListTest {
             "created_gte=2026-11-02",
             "created_gte=2026-11-03T00:00:00Z&created_lt=2026-11-02T00:00:00Z",
             "limit=1&limit=2",
-            "merchant_reference=" + "r".repeat(129))) {
+            "merchant_reference=" + "r".repeat(129),
+            // A parameter without a name: the container refuses to parse the query (#101).
+            "=EUR",
+            "limit=1&=x")) {
       Api.Response r = acme.get("/v1/orders?" + query);
       assertThat(r.status()).as(query + ": " + r.body()).isEqualTo(400);
       assertThat(r.errorCode()).as(query).isEqualTo("invalid_argument");

@@ -503,6 +503,9 @@ notes on GitHub link here.
 
 ### Fixed
 
+- A listing query with a parameter that has no name, such as `?=EUR`, was a `500` (#101): the
+  container refuses to split it into parameters, and nothing mapped its exception. It is now
+  `400 invalid_argument` on both listings.
 - A listing cursor was accepted in four spellings (#100): the decoder ignored the two unused bits
   of its last character. Only the spelling the server wrote is accepted now; the others are
   `400 invalid_cursor`. The signature and position were never affected.
