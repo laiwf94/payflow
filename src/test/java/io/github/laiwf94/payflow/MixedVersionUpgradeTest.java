@@ -138,9 +138,8 @@ class MixedVersionUpgradeTest {
     Process old = startApp(previousJar, oldPort, true, oldLog);
     List<String> before = applied();
     assertThat(before).as("the previous release migrated its own schema").isNotEmpty();
-    assertThat(hasColumn("orders", "step_version"))
-        .as("the previous release predates the step version")
-        .isFalse();
+    // The previous release may or may not have the step version yet (#103); either way this
+    // build's orders must end on its own, checked below.
     live.add(oldPort);
     startLoad();
     awaitCreated(oldPort, PER_PHASE);
@@ -416,16 +415,6 @@ class MixedVersionUpgradeTest {
       }
     }
     return versions;
-  }
-
-  private boolean hasColumn(String table, String column) throws SQLException {
-    return scalar(
-            "SELECT count(*) FROM information_schema.columns WHERE table_name = '"
-                + table
-                + "' AND column_name = '"
-                + column
-                + "'")
-        > 0;
   }
 
   private long scalar(String sql) throws SQLException {
