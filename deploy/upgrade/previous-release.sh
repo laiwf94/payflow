@@ -5,8 +5,8 @@
 #
 #   docker build -t payflow:current . && deploy/upgrade/previous-release.sh
 #
-# The previous release is the newest vX.Y.Z tag before this commit, as its published image
-# ($RELEASE_IMAGE:X.Y.Z). With no such tag yet it is the parent commit, built from source:
+# The previous release is the one previous-image.sh picks: the newest vX.Y.Z tag before this
+# commit, as its published image, or with no such tag yet the parent commit, built from source:
 # what main ran before this commit. PREVIOUS_IMAGE names an image to use instead.
 #
 # Steps, on the compose stack under its own project name: start Postgres and Redpanda; apply
@@ -21,8 +21,6 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 CURRENT_IMAGE=${CURRENT_IMAGE:-payflow:current}
-RELEASE_IMAGE=${RELEASE_IMAGE:-ghcr.io/laiwf94/payflow}
-PREVIOUS_IMAGE=${PREVIOUS_IMAGE:-}
 KEEP_STACK=${KEEP_STACK:-0}
 # How long the previous release may take to become ready, in seconds.
 READY=${READY:-120}
@@ -42,7 +40,6 @@ schema() {
             || '|' || (SELECT count(*) FROM flyway_schema_history)"
 }
 
-worktree=''
 cleanup() {
   local status=$?
   if ((status != 0)); then
@@ -52,33 +49,12 @@ cleanup() {
   if [[ $KEEP_STACK != 1 ]]; then
     compose --profile pair down -v --remove-orphans > /dev/null 2>&1 || true
   fi
-  if [[ -n $worktree ]]; then
-    git -C "$ROOT" worktree remove --force "$worktree" || true
-  fi
   exit "$status"
 }
 trap cleanup EXIT
 
 say "the previous release"
-if [[ -n $PREVIOUS_IMAGE ]]; then
-  previous=$PREVIOUS_IMAGE
-  echo "given: $previous"
-else
-  parent=$(git -C "$ROOT" rev-parse --verify --quiet 'HEAD^') || fail "HEAD has no parent commit"
-  tag=$(git -C "$ROOT" tag --merged "$parent" --list 'v*' --sort=-v:refname \
-    | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
-  if [[ -n $tag ]]; then
-    previous="$RELEASE_IMAGE:${tag#v}"
-    echo "release $tag: $previous"
-    docker pull "$previous"
-  else
-    previous="payflow:previous-${parent:0:12}"
-    echo "no release tag yet; the parent commit ${parent:0:12}, built from source as $previous"
-    worktree=$(mktemp -d)
-    git -C "$ROOT" worktree add --detach "$worktree" "$parent" > /dev/null
-    docker build -q -t "$previous" "$worktree"
-  fi
-fi
+previous=$("$HERE/previous-image.sh")
 
 say "this commit's migrations"
 newest=$(find "$ROOT/src/main/resources/db/migration" -name 'V*__*.sql' -printf '%f\n' \

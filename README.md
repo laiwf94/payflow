@@ -171,6 +171,14 @@ a throwaway Postgres and Redpanda, then sends an order through the Service and r
 it on every push (`docker build -t payflow:smoke . && deploy/kind/smoke.sh`). Its checks run
 against the compose stack too: `deploy/kind/checks.sh`.
 
+`deploy/kind/rolling-upgrade.sh` upgrades such a cluster under load (its own, with two workers,
+so the rollout's extra pod has room), the way a deploy should go: the previous release serves
+orders from k6 (`deploy/kind/rolling-upgrade.js`, 20 a second for 240 s) while this commit's
+migrate Job runs and the Deployment rolls to this commit's image.
+No order may fail, and each one must complete exactly once on the fake providers' books; CI runs
+it on every push (`docker build -t payflow:smoke . && deploy/kind/rolling-upgrade.sh`, with kind,
+kubectl and k6 installed).
+
 Upgrades rely on the previous version working on the new schema while its pods are replaced, so a
 migration may only add things; removing one is a later contract migration marked
 `-- contract: <why>`. CI enforces both: `scripts/migration_lint.py` rejects an unmarked drop,
@@ -434,6 +442,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 | API | Every endpoint and error code over real HTTP, and a validation matrix: zero, negative, bounds and bounds+1, wrong types, decimals, strings for numbers, 5,000-character fields, emoji, RTL and CJK text, script tags, control characters, unknown currencies and countries, oversized and chunked bodies, and tenders that don't add up, are in another currency, number 0 or 17, or come with a `payment_method`. A split order over HTTP captures each tender, and a decline on the second voids the first. |
 | Listing | jqwik pages through two merchants' orders with random filters and page sizes while orders keep arriving, many tied on `created_at`, and every page boundary goes through a signed cursor: no order is repeated, none that existed when paging began is skipped, and the order is strictly newest first. Over HTTP, two threads insert while 300 orders are paged; a flipped bit, another merchant's cursor or changed filters is a 400. |
 | Redaction and rotation under load | Outside the gate, against the compose stack: `examples/key-rotation.py` replaces and revokes a merchant's API key, redeploys two instances three times to rotate the sealing key (`old,new`, `new,old`, `new`) and redacts a customer's archived orders, all under load, then checks that no request failed, the books and provider ledgers are unchanged, the customer's values are in no table, log, broker message or webhook, no key was logged, and every webhook verified with the endpoint's first secret. |
+| Rolling upgrade in kind | CI's `rolling-upgrade` job: the previous release deployed to kind and smoke-tested, then this commit's migrate Job and a rollout to its image while k6 sends 20 orders a second through a NodePort, with 100 ms on every authorization and capture. A lost answer, a 503 or a key still in use is retried under the same key; no order may fail, the load must outlast the rollout, and every order must be `COMPLETED` once, with no lease or timer left, one authorization and one capture of its amount, its reservation and shipment on the fake providers' books, stock down by exactly what was ordered, and its five events once each in the timeline. |
 | Rolling restart | Outside the gate, against the compose stack: `examples/rolling-restart.py` pages 10,000 orders of two merchants across two instances while each is stopped with `SIGTERM` and started again under load, and checks every listing and every provider ledger. |
 | Holds end to end | Outside the gate, against the compose stack: `examples/holds.sh` kills the service with `SIGKILL` inside three unpaid orders' 5 s reservation window and checks that the next instance cancels each once, no earlier than due, with its stock released; then a manual-capture order is re-authorized once before its 20 s hold lapses and captured after the first expiry, with exactly `authorize`, `reauthorize` and `capture` on the provider's ledger. |
 | Webhook endpoints | Over HTTP: the secret is in the `201` and nowhere else, neither in any read nor in the database (the endpoint's row and the stored idempotent answer are scanned for it), yet it opens again to sign; a retry replays the same endpoint and secret; changes, deletion, merchant isolation, and ten racing creates against twelve endpoints make exactly four. Raw SQL can't store a bad state, URL, event filter, secret, delivery schedule or attempt. Every bit of a sealed secret is covered by its tag, and a secret moved to another row doesn't open. Loopback, private, metadata, CGNAT, IPv4-mapped and other non-public hosts are refused at registration and on update. |
@@ -467,7 +476,7 @@ Errors look like `{"error":{"code":"...","message":"...","request_id":"..."}}` w
 All of it runs against real Postgres and Redpanda through Testcontainers.
 
 ```console
-$ ./gradlew check          # format, Error Prone, 1233 tests, 90% line coverage floor (currently 95%), log scan, event contract
+$ ./gradlew check          # format, Error Prone, 1238 tests, 90% line coverage floor (currently 95%), log scan, event contract
 $ ./bench/run.sh           # end-to-end benchmark: 5 runs per rate, median and spread
 $ ./bench/compare.py A B   # diff two benchmark results, flagging what is beyond the noise
 $ ./bench/timers.sh        # 10,000 timers due in one second, three instances
@@ -597,6 +606,7 @@ src/main/java/io/github/laiwf94/payflow/
   sim         the fake providers (two payment providers with different APIs) and their control
               API
 src/main/resources/db/migration   Flyway migrations
+deploy/kind/rolling-upgrade.sh    a rolling upgrade in kind under k6 load, with every order checked
 examples/demo.sh                  failure and split-tender scenarios against docker compose
 examples/rolling-restart.py       10,000 orders paged across two instances while both restart
 examples/key-rotation.py          a customer redacted and both key sets rotated under load, books unchanged

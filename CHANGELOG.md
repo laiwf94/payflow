@@ -25,6 +25,14 @@ notes on GitHub link here.
 
 ### Added
 
+- A CI job `rolling-upgrade` (#33) upgrades the kind cluster under load:
+  `deploy/kind/rolling-upgrade.sh` deploys the previous release with `smoke.sh`, starts k6
+  (`deploy/kind/rolling-upgrade.js`, 20 orders a second for 240 s through a NodePort), runs this
+  commit's migrate Job and rolls the Deployment to this commit's image. No order may fail, the
+  load must outlast the rollout, and every order must complete exactly once on the fake
+  providers' books, with its stock, shipment and five timeline events. `smoke.sh` takes the keys
+  it creates from `SMOKE_API_KEY`, `SMOKE_SIM_KEY` and `SMOKE_OPERATOR_KEY` when they are set, and
+  `deploy/upgrade/previous-image.sh` picks the previous release for both upgrade jobs.
 - A threat model (#33): docs/threat-model.md lists assets, boundaries, threats, controls and the
   tests behind each, and `ThreatModelTest` keeps it to tests that exist. It found two gaps, both
   fixed: responses now carry `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a

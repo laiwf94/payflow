@@ -15,7 +15,9 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-CLUSTER=payflow-smoke
+# rolling-upgrade.sh deploys to a cluster of its own, with two workers.
+CLUSTER=${CLUSTER:-payflow-smoke}
+CLUSTER_CONFIG=${CLUSTER_CONFIG:-$HERE/cluster.yaml}
 # kind v0.33.0's own node image for Kubernetes 1.37.0, by digest. Bump the two together.
 NODE_IMAGE=kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 # The image under test; the overlays in this directory run it as payflow:smoke.
@@ -53,16 +55,17 @@ rand() { openssl rand -hex 16; }
 
 say "cluster $CLUSTER on $NODE_IMAGE"
 if ! grep -qx "$CLUSTER" <<< "$(kind get clusters)"; then
-  kind create cluster --name "$CLUSTER" --config "$HERE/cluster.yaml" --image "$NODE_IMAGE" \
+  kind create cluster --name "$CLUSTER" --config "$CLUSTER_CONFIG" --image "$NODE_IMAGE" \
     --wait 5m
 fi
 if [[ $PAYFLOW_IMAGE != payflow:smoke ]]; then docker tag "$PAYFLOW_IMAGE" payflow:smoke; fi
 kind load docker-image payflow:smoke --name "$CLUSTER"
 
 say "secret, with keys made for this run"
-api_key="pf_smoke_$(rand)"
-sim_key="sim_smoke_$(rand)"
-operator_key="op_smoke_$(rand)"
+# A caller that goes on using the cluster (rolling-upgrade.sh) chooses the keys it signs in with.
+api_key=${SMOKE_API_KEY:-pf_smoke_$(rand)}
+sim_key=${SMOKE_SIM_KEY:-sim_smoke_$(rand)}
+operator_key=${SMOKE_OPERATOR_KEY:-op_smoke_$(rand)}
 k create secret generic payflow --dry-run=client -o yaml \
   --from-literal=PAYFLOW_DB_PASSWORD="$(rand)" \
   --from-literal=PAYFLOW_API_KEYS="smoke:$(keyhash "$api_key")" \

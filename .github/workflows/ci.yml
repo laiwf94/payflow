@@ -154,12 +154,56 @@ jobs:
         with:
           # The parent commit and the release tags.
           fetch-depth: 0
-      - name: Lint the script
-        run: shellcheck deploy/upgrade/previous-release.sh
+      - name: Lint the scripts
+        run: shellcheck deploy/upgrade/*.sh
       - name: Build this commit's image
         run: docker build -t payflow:current .
       - name: Previous release on the current migrations
         run: deploy/upgrade/previous-release.sh
+
+  # A rolling upgrade under load in a kind cluster: deploy/kind/rolling-upgrade.sh deploys the
+  # previous release (the one previous-release.sh uses) with smoke.sh, starts k6 sending orders
+  # through a NodePort, runs this commit's migrate Job and rolls the Deployment to this commit's
+  # image while the orders keep coming. No order may fail, and every order must complete exactly
+  # once on the fake providers' books. The kind job lints the script; KindSmokeTest holds this job
+  # to the kind job's pins.
+  rolling-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      KIND: https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+      KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+      KUBECTL: https://dl.k8s.io/release/v1.37.0/bin/linux/amd64/kubectl
+      KUBECTL_SHA256: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
+      K6: https://github.com/grafana/k6/releases/download/v1.5.0/k6-v1.5.0-linux-amd64.tar.gz
+      K6_SHA256: 5ec7c7800ffedac41b9346c55fa7a4a73b4711b0d05d7226f1b8494748878263
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The parent commit and the release tags, to find the previous release.
+          fetch-depth: 0
+      - name: Install kind, kubectl and k6
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/bin/kind" "$KIND"
+          curl -sSfL -o "$RUNNER_TEMP/bin/kubectl" "$KUBECTL"
+          curl -sSfL -o "$RUNNER_TEMP/k6.tar.gz" "$K6"
+          echo "$KIND_SHA256  $RUNNER_TEMP/bin/kind" | sha256sum -c -
+          echo "$KUBECTL_SHA256  $RUNNER_TEMP/bin/kubectl" | sha256sum -c -
+          echo "$K6_SHA256  $RUNNER_TEMP/k6.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP/bin" --strip-components=1 k6-v1.5.0-linux-amd64/k6
+          chmod +x "$RUNNER_TEMP/bin/kind" "$RUNNER_TEMP/bin/kubectl"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build the image
+        run: docker build -t payflow:smoke .
+      - name: Rolling upgrade under load
+        run: deploy/kind/rolling-upgrade.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-upgrade
+          path: build/rolling-upgrade/
+          if-no-files-found: ignore
 
   audit:
     runs-on: ubuntu-latest

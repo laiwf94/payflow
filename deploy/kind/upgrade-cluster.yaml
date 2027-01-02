@@ -1,0 +1,11 @@
+# The cluster rolling-upgrade.sh upgrades: two workers, so the rollout's surge pod has room. On a
+# 4-CPU runner one node holds the two payflow pods (1 CPU requested each), the dependencies and
+# kube-system, but not a third payflow pod, which would stay Pending and stall the rollout with
+# maxUnavailable: 0. The node image is the one smoke.sh pins.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: payflow-upgrade
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker

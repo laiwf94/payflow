@@ -51,7 +51,7 @@ class KindSmokeTest {
     try (Stream<Path> files = Files.walk(dir)) {
       for (Path f : files.filter(p -> p.toString().endsWith(".yaml")).sorted().toList()) {
         String name = f.getFileName().toString();
-        if (name.equals("kustomization.yaml") || name.equals("cluster.yaml")) {
+        if (name.equals("kustomization.yaml") || name.endsWith("cluster.yaml")) {
           continue;
         }
         for (Object doc : new Yaml().loadAll(read(f))) {
@@ -208,5 +208,117 @@ class KindSmokeTest {
         .contains("https://kind.sigs.k8s.io/dl/" + pinned.group(1) + "/kind-linux-amd64")
         .contains("https://dl.k8s.io/release/v" + pinned.group(2) + "/bin/linux/amd64/kubectl")
         .contains("run: deploy/kind/smoke.sh");
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> ciJob(String name) throws IOException {
+    Map<String, Object> ci = map(new Yaml().load(read(Path.of(".github/workflows/ci.yml"))));
+    Map<String, Object> job = map(map(ci.get("jobs")).get(name));
+    assertThat(job).as("ci.yml has a %s job", name).isNotNull();
+    return job;
+  }
+
+  @Test
+  void theRollingUpgradeJobUsesTheKindJobsPinsAndTheHistory() throws IOException {
+    Map<String, Object> kind = ciJob("kind");
+    Map<String, Object> upgrade = ciJob("rolling-upgrade");
+    Map<String, Object> kindEnv = map(kind.get("env"));
+    Map<String, Object> upgradeEnv = map(upgrade.get("env"));
+    for (String key : List.of("KIND", "KIND_SHA256", "KUBECTL", "KUBECTL_SHA256")) {
+      assertThat(upgradeEnv.get(key))
+          .as("%s as the kind job pins it", key)
+          .isEqualTo(kindEnv.get(key));
+    }
+    // k6 by release and checksum, and the tarball's own directory named after the same release.
+    Matcher k6 =
+        Pattern.compile(
+                "https://github\\.com/grafana/k6/releases/download/(v[0-9.]+)/k6-(v[0-9.]+)-linux-amd64\\.tar\\.gz")
+            .matcher((String) upgradeEnv.get("K6"));
+    assertThat(k6.matches()).as("k6 comes from a grafana/k6 release").isTrue();
+    assertThat(k6.group(2)).isEqualTo(k6.group(1));
+    assertThat((String) upgradeEnv.get("K6_SHA256")).matches("[0-9a-f]{64}");
+
+    List<Object> steps = list(upgrade.get("steps"));
+    Map<String, Object> checkout = map(steps.getFirst());
+    assertThat(checkout.get("uses")).isEqualTo("actions/checkout@v4");
+    assertThat(map(checkout.get("with")).get("fetch-depth"))
+        .as("previous-image.sh needs the parent commit and the tags")
+        .isEqualTo(0);
+    List<Object> runs = steps.stream().map(step -> map(step).get("run")).toList();
+    assertThat(runs).contains("docker build -t payflow:smoke .", "deploy/kind/rolling-upgrade.sh");
+    String install = (String) runs.get(1);
+    assertThat(install)
+        .contains("echo \"$KIND_SHA256  $RUNNER_TEMP/bin/kind\" | sha256sum -c -")
+        .contains("echo \"$KUBECTL_SHA256  $RUNNER_TEMP/bin/kubectl\" | sha256sum -c -")
+        .contains("echo \"$K6_SHA256  $RUNNER_TEMP/k6.tar.gz\" | sha256sum -c -")
+        .contains("k6-" + k6.group(1) + "-linux-amd64/k6");
+    // The kind job's shellcheck covers the script.
+    assertThat(list(kind.get("steps")))
+        .extracting(step -> map(step).get("run"))
+        .contains("shellcheck deploy/kind/*.sh");
+  }
+
+  @Test
+  void theRollingUpgradeSignsInWithTheKeysItHandsSmokeSh() throws IOException {
+    String smoke = read(KIND.resolve("smoke.sh"));
+    String upgrade = read(KIND.resolve("rolling-upgrade.sh"));
+    assertThat(smoke)
+        .contains("api_key=${SMOKE_API_KEY:-")
+        .contains("sim_key=${SMOKE_SIM_KEY:-")
+        .contains("PAYFLOW_API_KEYS=\"smoke:$(keyhash \"$api_key\")\"")
+        .contains("PAYFLOW_SIMULATOR_KEY=\"$sim_key\"");
+    assertThat(upgrade)
+        .contains("SMOKE_API_KEY=$api_key SMOKE_SIM_KEY=$sim_key PAYFLOW_IMAGE=$previous")
+        .contains("\"$HERE/smoke.sh\"")
+        // Its NodePort selects the pods the Deployment rolls, and the rollout is to this commit.
+        .contains("k set image deployment/payflow payflow=payflow:next")
+        .contains("kind load docker-image payflow:next");
+    Map<String, Object> deployment = objects(K8S).get("Deployment/payflow");
+    Map<String, Object> selector =
+        map(map(map(deployment.get("spec")).get("selector")).get("matchLabels"));
+    Matcher service =
+        Pattern.compile("(?s)name: payflow-upgrade.*?selector:\\n((?:    \\S[^\\n]*\\n)+)")
+            .matcher(upgrade);
+    assertThat(service.find()).as("rolling-upgrade.sh declares its NodePort Service").isTrue();
+    assertThat(map(new Yaml().load(service.group(1).stripIndent()))).isEqualTo(selector);
+    assertThat(map(list(podSpec(deployment).get("containers")).getFirst()).get("name"))
+        .isEqualTo("payflow");
+  }
+
+  @Test
+  void eachScriptCreatesTheClusterItsConfigNames() throws IOException {
+    Map<String, Object> smokeCluster = map(new Yaml().load(read(KIND.resolve("cluster.yaml"))));
+    assertThat(read(KIND.resolve("smoke.sh")))
+        .contains("CLUSTER=${CLUSTER:-" + smokeCluster.get("name") + "}")
+        .contains("CLUSTER_CONFIG=${CLUSTER_CONFIG:-$HERE/cluster.yaml}");
+    Map<String, Object> upgradeCluster =
+        map(new Yaml().load(read(KIND.resolve("upgrade-cluster.yaml"))));
+    assertThat(upgradeCluster.get("kind")).isEqualTo("Cluster");
+    assertThat(read(KIND.resolve("rolling-upgrade.sh")))
+        .contains("\nCLUSTER=" + upgradeCluster.get("name") + "\n")
+        .contains("CLUSTER=$CLUSTER CLUSTER_CONFIG=\"$HERE/upgrade-cluster.yaml\"")
+        .contains("docker inspect \"$CLUSTER-worker\"");
+    // A worker besides the two API pods' node, so the rollout's surge pod is never left Pending.
+    assertThat(list(upgradeCluster.get("nodes")))
+        .extracting(n -> map(n).get("role"))
+        .containsExactly("control-plane", "worker", "worker");
+  }
+
+  @Test
+  void theLoadRetriesUnderTheSameKeyAndFailsOnAnyFailedOrder() throws IOException {
+    String load = read(KIND.resolve("rolling-upgrade.js"));
+    assertThat(load)
+        .contains("'Idempotency-Key': ref")
+        .contains("merchant_reference: ref")
+        .contains("failed_orders: ['count==0']")
+        .contains("return res.json('code') === 'idempotency_key_in_use';");
+    // The script reads back exactly the summary metrics the load defines.
+    String upgrade = read(KIND.resolve("rolling-upgrade.sh"));
+    for (String metric : List.of("orders_created", "failed_orders", "retried_attempts")) {
+      assertThat(load).contains("new Counter('" + metric + "')");
+      assertThat(upgrade).contains(".metrics." + metric + ".count");
+    }
+    assertThat(upgrade).contains("merchant_reference LIKE 'upgrade-$run-%'");
+    assertThat(load).contains("const ref = `upgrade-${RUN}-${__VU}-${__ITER}`;");
   }
 }

@@ -3049,6 +3049,35 @@ migrations. On failure it prints the cluster's objects, recent events and every 
 dependencies answer where the ConfigMap points, the Secret has exactly the keys the manifests
 and the service read, and the node image matches the kind and kubectl versions CI installs.
 
+CI's `rolling-upgrade` job does what a real upgrade does, under load, in the same kind cluster.
+`deploy/kind/rolling-upgrade.sh` takes the previous release from `deploy/upgrade/previous-image.sh`
+(the script `previous-release.sh` uses too, so both upgrade tests start from the same build: the
+newest release tag's image, or the parent commit built from source until there is one) and has
+`smoke.sh` deploy it with this commit's manifests and run its checks, on a kind cluster of its
+own with two workers (`deploy/kind/upgrade-cluster.yaml`). On a 4-CPU runner the smoke job's one
+node fits the two payflow pods (1 CPU requested each), the dependencies and kube-system, but not
+the surge pod a rollout adds; it would stay Pending and, with `maxUnavailable: 0`, the rollout
+would never finish. A NodePort Service with the
+Deployment's selector then stands in for a load balancer: k6 on the runner reaches whichever pods
+are ready through kube-proxy, where a port-forward would stick to one pod and die with it. The
+fake providers add 100 ms to every authorization and capture, so saga steps are in flight when
+each old pod gets `SIGTERM`. `rolling-upgrade.js` creates 20 orders a second for 240 s, each with
+its own `Idempotency-Key` and `merchant_reference`; after 30 s the migrate Job runs with this
+commit's image under the previous release, then the Deployment rolls to it one pod at a time. The
+client behaves as the API asks: no answer, a 503 or `409 idempotency_key_in_use` is sent again
+under the same key, up to ten attempts with a short back-off, and every such attempt is counted.
+An order whose last attempt is not a 201 fails the run. The load must still be running when the
+rollout finishes, and some orders must have been created during it. Afterwards, for every order
+the run made: one order per key, all `COMPLETED`, no lease and no timer left, 3300 captured, the
+timeline with exactly the five events of the completed path, and on the fake providers' books one
+authorization and one capture of 3300, a reservation, no refund or restock, and a shipment; stock
+of the run's two SKUs goes down by exactly what the orders hold. k6's summary, its log and a
+`summary.json` with the rollout's length, the orders created during it, the retries and the
+latency go up as the job's artifact. The cluster can't run inside a container that may not set
+`oom_score_adj`, so the job is where this runs; the k6 script and the checks were tried against
+the compose stack, where restarting the only instance under 20 orders a second cost 274 retried
+attempts and no failed order, and all 377 orders were right on every check above.
+
 ## Measuring
 
 A benchmark number is only useful next to the number it is compared with, so `bench/run.sh` is

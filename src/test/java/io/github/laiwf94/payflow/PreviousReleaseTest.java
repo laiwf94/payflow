@@ -36,10 +36,10 @@ class PreviousReleaseTest {
 
   @Test
   void aReleaseTagPullsTheImageReleaseYmlPublishes() throws IOException {
-    String script = read(UPGRADE.resolve("previous-release.sh"));
+    String script = read(UPGRADE.resolve("previous-image.sh"));
     Matcher image =
         Pattern.compile("(?m)^RELEASE_IMAGE=\\$\\{RELEASE_IMAGE:-([^}]+)}$").matcher(script);
-    assertThat(image.find()).as("previous-release.sh names the release image").isTrue();
+    assertThat(image.find()).as("previous-image.sh names the release image").isTrue();
 
     // release.yml pushes ghcr.io/<owner>/<repo>, lower-cased, tagged with the version without its
     // v.
@@ -53,6 +53,14 @@ class PreviousReleaseTest {
     assertThat(source.find()).isTrue();
     assertThat(image.group(1)).isEqualTo("ghcr.io/" + source.group(1).toLowerCase(Locale.ROOT));
     assertThat(script).contains("previous=\"$RELEASE_IMAGE:${tag#v}\"");
+  }
+
+  @Test
+  void bothUpgradeTestsStartFromTheSamePreviousRelease() throws IOException {
+    assertThat(read(UPGRADE.resolve("previous-release.sh")))
+        .contains("previous=$(\"$HERE/previous-image.sh\")");
+    assertThat(read(Path.of("deploy/kind/rolling-upgrade.sh")))
+        .contains("previous=$(\"$ROOT/deploy/upgrade/previous-image.sh\")");
   }
 
   @Test
@@ -84,7 +92,7 @@ class PreviousReleaseTest {
         .extracting(s -> s.get("run"))
         .contains(
             "docker build -t payflow:current .",
-            "shellcheck deploy/upgrade/previous-release.sh",
+            "shellcheck deploy/upgrade/*.sh",
             "deploy/upgrade/previous-release.sh");
   }
 
