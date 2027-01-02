@@ -183,10 +183,13 @@ rollout_end=$(now)
 rollout_end_sql=$(date -u -d "@$rollout_end" '+%Y-%m-%d %H:%M:%S+00')
 kill -0 "$k6_pid" 2> /dev/null \
   || fail "the load ended before the rollout did; raise DURATION"
-images=$(k get pods -l app.kubernetes.io/name=payflow,app.kubernetes.io/component=api \
-  --field-selector=status.phase=Running \
-  -o jsonpath='{range .items[*]}{.status.containerStatuses[0].image}{"\n"}{end}' | sort | uniq -c)
+# The pods left once the old ones have gone (a terminating pod is still Running for a while).
+images=$(k get pods -l app.kubernetes.io/name=payflow,app.kubernetes.io/component=api -o json \
+  | jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .spec.containers[0].image' \
+  | sort | uniq -c)
 echo "$images"
+[[ $(awk '{print $2}' <<< "$images") == payflow:next ]] \
+  || fail "the pods that stay do not all run payflow:next"
 [[ $(k get deployment payflow -o jsonpath='{.status.readyReplicas}/{.status.updatedReplicas}') == 2/2 ]] \
   || fail "the Deployment does not have 2 ready, updated replicas"
 echo "rolled in $((rollout_end - rollout_start))s with the load running"
