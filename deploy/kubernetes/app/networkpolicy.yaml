@@ -1,0 +1,32 @@
+# Who may connect to the API pods. The merchant API (port http, 8080) is open to the cluster, as
+# the Service is. Metrics and the operator API (port management, 8081) only to pods in this
+# namespace labelled payflow.io/management-access: "true", such as Prometheus or an operator's
+# toolbox pod; to scrape from another namespace, add a namespaceSelector to that rule. kubectl
+# port-forward still reaches 8081, since it enters the pod itself. A NetworkPolicy is enforced only
+# where the cluster's network plugin implements them; check yours does.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: payflow
+  labels:
+    app.kubernetes.io/name: payflow
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: payflow
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: payflow
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              payflow.io/management-access: "true"
+      ports:
+        - port: management
+          protocol: TCP

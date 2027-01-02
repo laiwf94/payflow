@@ -2727,6 +2727,10 @@ part of `./gradlew check`.
 
 ## Security
 
+[threat-model.md](threat-model.md) lists the assets, the boundaries, each threat with the control
+below that answers it, and the tests that hold each control; `ThreatModelTest` keeps the table to
+tests that exist.
+
 ### Authentication
 
 Merchants authenticate with `Authorization: Bearer <key>`. Keys are 32 random
@@ -2864,6 +2868,20 @@ constant time against every configured secret without stopping at a match. They 
 timestamp and an order id, so a leaked cursor reveals no more than the merchant could already
 read; a cursor from another merchant or another listing is refused.
 
+### Response headers
+
+Every response the application writes, on the API port and on the operator API, carries
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` (`ResponseHeaders`, which
+runs before authentication, so a 401 has them). An order holds a name and an address and a created
+key is shown once, so no shared cache or browser may keep an answer; and a response a browser is
+handed is never sniffed into a page, run or framed. A response reset, which the idempotency filter
+does before it writes a 503 in place of an answer it could not store, drops every header, so the
+filter's response wrapper sets them again on `reset()`. `openapi.yaml` lists them in
+`x-response-headers` and `OpenApiContractTest` checks them on every response it records. Requests
+the connector refuses before the application sees them get Tomcat's own page, which names neither
+the server nor its version (`ResponseHeadersTest`).
+
 ### Outbound credentials
 
 Provider keys are only sent to the base URL from configuration, which
@@ -2898,7 +2916,10 @@ appears in any log line.
 
 Actuator runs on a separate management port bound to 127.0.0.1 and
 exposes only health and Prometheus, beside the operator API (see "Operator actions"), which needs
-an operator key of its own; liveness and readiness are also served on the API port.
+an operator key of its own; liveness and readiness are also served on the API port. In Kubernetes
+the port listens on the pod network, so Prometheus can scrape it, and the manifests' NetworkPolicy
+lets only pods labelled `payflow.io/management-access: "true"` connect to it; none of payflow's own
+pods carry the label (`KubernetesManifestsTest`).
 `/livez` carries one detail, the running version (its `build` component, which is always up), so
 a rolling deploy shows which instances run what; the same version is the first line logged once
 the service is ready. The

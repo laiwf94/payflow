@@ -212,6 +212,70 @@ class KubernetesManifestsTest {
     assertThat(port).containsEntry("targetPort", "http");
   }
 
+  /**
+   * Threat model T2 (docs/threat-model.md): the operator API and metrics on 8081 are reachable only
+   * from pods given the access label, while the merchant API stays open to the cluster. Every rule
+   * names its ports, and no pod these manifests run carries the label, so none of them, the fake
+   * providers included, can reach the operator API.
+   */
+  @Test
+  void onlyLabelledPodsReachTheManagementPort() throws IOException {
+    Manifests k8s = load();
+    Map<String, Object> api = k8s.get("Deployment", "payflow");
+    Map<String, Object> policy = map(k8s.get("NetworkPolicy", "payflow").get("spec"));
+    Map<String, Object> selected = map(map(policy.get("podSelector")).get("matchLabels"));
+    assertThat(podLabels(api)).containsAllEntriesOf(selected);
+    for (String other : List.of("Deployment/payflow-simulator", "Job/payflow-migrate")) {
+      assertThat(podLabels(k8s.objects().get(other)).entrySet().containsAll(selected.entrySet()))
+          .as("%s is not selected", other)
+          .isFalse();
+    }
+    assertThat(list(policy.get("policyTypes"))).contains("Ingress");
+
+    Map<String, Object> open = new LinkedHashMap<>();
+    Map<String, Object> labelled = new LinkedHashMap<>();
+    for (Object r : list(policy.get("ingress"))) {
+      Map<String, Object> rule = map(r);
+      List<Object> ports = list(rule.get("ports"));
+      assertThat(ports).as("every rule names its ports").isNotEmpty();
+      for (Object p : ports) {
+        String port = (String) map(p).get("port");
+        if (rule.get("from") == null) {
+          open.put(port, map(p).get("protocol"));
+        } else {
+          for (Object peer : list(rule.get("from"))) {
+            assertThat(map(peer))
+                .as("a peer is a pod selector only")
+                .containsOnlyKeys("podSelector");
+            labelled.putAll(map(map(map(peer).get("podSelector")).get("matchLabels")));
+          }
+          assertThat(port).isEqualTo("management");
+        }
+      }
+    }
+    assertThat(open).as("open to the cluster").containsExactlyEntriesOf(Map.of("http", "TCP"));
+    assertThat(labelled)
+        .as("who may reach management")
+        .containsExactlyEntriesOf(Map.of("payflow.io/management-access", "true"));
+    for (String workload : k8s.objects().keySet()) {
+      if (workload.startsWith("Deployment/") || workload.startsWith("Job/")) {
+        assertThat(podLabels(k8s.objects().get(workload)))
+            .as("%s has no management access", workload)
+            .doesNotContainKey("payflow.io/management-access");
+      }
+    }
+  }
+
+  /**
+   * Threat model T25: the fake providers answer like real ones, so the service the manifests deploy
+   * never serves them, whatever the image's default.
+   */
+  @Test
+  void theServiceDoesNotServeTheFakeProviders() throws IOException {
+    Map<String, Object> data = map(load().get("ConfigMap", "payflow").get("data"));
+    assertThat(data).containsEntry("PAYFLOW_SIMULATOR_ENABLED", "false");
+  }
+
   @Test
   void probesAndPortsAreTheServicesOwn() throws IOException {
     Map<String, Object> api = load().get("Deployment", "payflow");

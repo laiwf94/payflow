@@ -22,6 +22,9 @@ public class SecurityConfig {
 
   private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
 
+  /** After the request id and trace filters, before anything can refuse a request. */
+  public static final int HEADERS_ORDER = Ordered.HIGHEST_PRECEDENCE + 5;
+
   /** Runs right after the request id filter, before anything reads the body. */
   public static final int AUTH_ORDER = Ordered.HIGHEST_PRECEDENCE + 10;
 
@@ -77,6 +80,20 @@ public class SecurityConfig {
   @Bean
   FieldCipher fieldCipher(SecretBox box) {
     return new FieldCipher(box);
+  }
+
+  /**
+   * The cache, sniffing and framing headers, on every response of the API port: the merchant API,
+   * the probes, the spec and the 404 for a path that doesn't exist. Before authentication, so a 401
+   * has them too.
+   */
+  @Bean
+  FilterRegistrationBean<ResponseHeaders> responseHeaders() {
+    FilterRegistrationBean<ResponseHeaders> reg =
+        new FilterRegistrationBean<>(new ResponseHeaders());
+    reg.addUrlPatterns("/*");
+    reg.setOrder(HEADERS_ORDER);
+    return reg;
   }
 
   @Bean

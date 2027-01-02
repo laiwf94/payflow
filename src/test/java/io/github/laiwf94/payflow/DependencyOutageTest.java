@@ -5,6 +5,7 @@ import static org.awaitility.Awaitility.await;
 
 import io.github.laiwf94.payflow.order.OrderState;
 import io.github.laiwf94.payflow.security.ApiKeys;
+import io.github.laiwf94.payflow.security.ResponseHeaders;
 import io.github.laiwf94.payflow.sim.FaultPlan;
 import io.github.laiwf94.payflow.sim.Faults;
 import io.github.laiwf94.payflow.sim.InventorySimulator;
@@ -128,8 +129,11 @@ class DependencyOutageTest {
     }
   }
 
-  /** What one answer to POST /v1/orders was, and when it came. */
-  private record Answer(long at, int status, String code) {}
+  /**
+   * What one answer to POST /v1/orders was, when it came, and whether it carried every header of
+   * {@link ResponseHeaders}.
+   */
+  private record Answer(long at, int status, String code, boolean hardened) {}
 
   private PostgreSQLContainer postgres;
   private RedpandaContainer redpanda;
@@ -259,6 +263,12 @@ class DependencyOutageTest {
     // unavailable, and nothing else went wrong.
     assertThat(readyDuringDbOutage).as("readiness while the database is frozen").contains(503);
     assertThat(between(dbDown, dbUp)).extracting(Answer::code).contains("unavailable");
+    // Including the 503s written after the idempotency filter reset the response, which drops
+    // every header set before it.
+    assertThat(answers)
+        .filteredOn(a -> a.status() != 0)
+        .as("answers without the cache, sniffing and framing headers")
+        .allMatch(Answer::hardened);
     assertThat(Duration.ofNanos(dbReadyAgain - dbUp)).isLessThan(Duration.ofSeconds(30));
     // The broker outage was not: the API stayed ready and answered every order, the saga kept
     // completing them, and their events waited in the outbox.
@@ -344,7 +354,13 @@ class DependencyOutageTest {
       try {
         Api.Response r = request.get();
         if (record) {
-          answers.add(new Answer(System.nanoTime(), r.status(), r.errorCode()));
+          answers.add(
+              new Answer(
+                  System.nanoTime(),
+                  r.status(),
+                  r.errorCode(),
+                  ResponseHeaders.HEADERS.entrySet().stream()
+                      .allMatch(h -> h.getValue().equals(r.header(h.getKey())))));
         }
         boolean retry =
             r.status() == 503
@@ -354,7 +370,7 @@ class DependencyOutageTest {
         }
       } catch (IllegalStateException timedOut) {
         if (record) {
-          answers.add(new Answer(System.nanoTime(), 0, "timeout"));
+          answers.add(new Answer(System.nanoTime(), 0, "timeout", false));
         }
       }
       if (System.nanoTime() > deadline) {

@@ -85,6 +85,14 @@ class OpenApiContractTest {
   }
 
   @Test
+  @SuppressWarnings("unchecked")
+  void theSpecPromisesExactlyTheResponseHeadersTheApplicationSets() {
+    assertThat((Map<String, Object>) spec.get("x-response-headers"))
+        .containsExactlyInAnyOrderEntriesOf(
+            Map.copyOf(io.github.laiwf94.payflow.security.ResponseHeaders.HEADERS));
+  }
+
+  @Test
   void theEventSchemasAreServedWithoutAuthentication() throws Exception {
     Api anonymous = new Api(port, null);
     for (String file : List.of("envelope.json", "order-event.json", "order.completed.json")) {
@@ -698,6 +706,7 @@ class OpenApiContractTest {
   /** An answer that belongs to no documented operation: the error body and the request id. */
   @SuppressWarnings("unchecked")
   private void crossCutting(Api.Response r, String expectedCode, String requestId) {
+    responseHeaders(expectedCode == null ? "cross-cutting" : expectedCode, r);
     String id = r.header("X-Request-Id");
     assertThat(id).matches("[A-Za-z0-9._-]{1,64}");
     if (requestId != null) {
@@ -744,6 +753,17 @@ class OpenApiContractTest {
                 .isEmpty();
           }
         });
+  }
+
+  /**
+   * The headers the top-level {@code x-response-headers} promises on every response, 401 and 5xx
+   * included, with exactly the documented value.
+   */
+  @SuppressWarnings("unchecked")
+  private void responseHeaders(String what, Api.Response r) {
+    Map<String, Object> promised = (Map<String, Object>) spec.get("x-response-headers");
+    promised.forEach(
+        (name, value) -> assertThat(r.header(name)).as(what + " sends " + name).isEqualTo(value));
   }
 
   /** Headers the API sets on purpose; each one on a response must be documented there. */
@@ -796,6 +816,7 @@ class OpenApiContractTest {
         });
 
     rateLimitHeaders(what, r);
+    responseHeaders(what, r);
 
     if (r.status() >= 400) {
       String code = r.errorCode();

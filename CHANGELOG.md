@@ -25,6 +25,13 @@ notes on GitHub link here.
 
 ### Added
 
+- A threat model (#33): docs/threat-model.md lists assets, boundaries, threats, controls and the
+  tests behind each, and `ThreatModelTest` keeps it to tests that exist. It found two gaps, both
+  fixed: responses now carry `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a
+  `Content-Security-Policy` that allows nothing, on both ports (documented as
+  `x-response-headers` in openapi.yaml); and `deploy/kubernetes/app` ships a NetworkPolicy that
+  opens the management port (metrics, operator API) only to pods labelled
+  `payflow.io/management-access: "true"`.
 - Fuzz properties for everything a caller sends (#33). Over real HTTP: request bodies on every
   POST route that takes one, the six headers the API reads, listing query strings and path ids,
   each mutated from a valid request. Every answer must be below 500 and a documented error, and a

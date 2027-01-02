@@ -11,6 +11,7 @@ import io.github.laiwf94.payflow.reconcile.OpenFindingGauges;
 import io.github.laiwf94.payflow.security.ApiKeyStore;
 import io.github.laiwf94.payflow.security.ApiKeys;
 import io.github.laiwf94.payflow.security.MerchantKeys;
+import io.github.laiwf94.payflow.security.ResponseHeaders;
 import java.time.Clock;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
@@ -40,6 +41,16 @@ public class OpsContextConfiguration {
     FilterRegistrationBean<RequestIds> reg = new FilterRegistrationBean<>(new RequestIds());
     reg.addUrlPatterns("/ops/*");
     reg.setOrder(Ordered.HIGHEST_PRECEDENCE);
+    return reg;
+  }
+
+  /** The API port's cache, sniffing and framing headers; created keys are answered here. */
+  @Bean
+  FilterRegistrationBean<ResponseHeaders> opsResponseHeaders() {
+    FilterRegistrationBean<ResponseHeaders> reg =
+        new FilterRegistrationBean<>(new ResponseHeaders());
+    reg.addUrlPatterns("/ops/*");
+    reg.setOrder(Ordered.HIGHEST_PRECEDENCE + 5);
     return reg;
   }
 

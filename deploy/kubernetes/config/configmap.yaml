@@ -17,7 +17,7 @@ data:
   # schema has every migration they know, and refuse to start if it hasn't.
   PAYFLOW_MIGRATE_ON_START: "false"
   # Metrics and the operator API listen on 8081 on the pod network, for Prometheus and operators;
-  # the Service exposes only 8080. Limit who can reach 8081 with a NetworkPolicy.
+  # the Service exposes only 8080, and the NetworkPolicy in app/ lets only labelled pods reach 8081.
   PAYFLOW_MANAGEMENT_ADDRESS: 0.0.0.0
   # The providers. These point at the fake ones in simulator/; replace them with real ones.
   PAYFLOW_SIMULATOR_ENABLED: "false"

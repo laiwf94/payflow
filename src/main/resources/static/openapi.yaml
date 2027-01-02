@@ -24,6 +24,11 @@ info:
     | 500 | `internal` | An unexpected failure. Safe to retry with the same key. |
     | 503 | `unavailable` | The database is unreachable. Safe to retry with the same key. |
 
+    Every response also carries the headers in the top-level `x-response-headers`, with those
+    values: `Cache-Control: no-store`, because an order holds a name and an address that no
+    cache should keep, and `X-Content-Type-Options: nosniff` with a `Content-Security-Policy`
+    that allows nothing, so a response opened in a browser is never run or framed as a page.
+
     Every response carries `X-Request-Id`: the caller's own if it sent a plain one, otherwise a
     fresh one. It is also the `request_id` of an error and follows the order into its events.
     A W3C `traceparent` header puts the request in the caller's trace, which then follows an
@@ -40,6 +45,10 @@ info:
   license:
     name: MIT
 x-error-codes: [not_found, method_not_allowed, not_acceptable, rate_limited, internal, unavailable]
+x-response-headers:
+  Cache-Control: no-store
+  X-Content-Type-Options: nosniff
+  Content-Security-Policy: default-src 'none'; frame-ancestors 'none'
 x-headers:
   RateLimit-Limit:
     $ref: '#/components/headers/RateLimitLimit'
