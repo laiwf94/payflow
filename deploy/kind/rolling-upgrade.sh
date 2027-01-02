@@ -164,7 +164,11 @@ echo "$warm orders in the first ${WARMUP}s, on the previous release"
 
 say "this commit's migrate Job, under the previous release"
 k delete job payflow-migrate --ignore-not-found --wait
-k kustomize "$HERE/migrate" | k set image --local -f - '*=payflow:next' -o yaml | k apply -f -
+# The overlay with this commit's image in place of the previous release's: the Job's one image.
+job=$(k kustomize "$HERE/migrate" | sed -E 's#^( +image:) payflow:smoke$#\1 payflow:next#')
+[[ $(grep -c 'image: payflow:next$' <<< "$job") == 1 && $(grep -c 'image:' <<< "$job") == 1 ]] \
+  || fail "the migrate overlay does not render exactly one image, payflow:smoke"
+k apply -f - <<< "$job"
 k wait --for=condition=Complete job/payflow-migrate --timeout=5m \
   || fail "the migrate Job did not complete"
 k logs job/payflow-migrate | grep -o 'database migrated: [0-9]* migrations applied, schema at version [0-9.]*'
